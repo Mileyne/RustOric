@@ -17,6 +17,7 @@
 | Mushroom Mania (.tap) loaded from the signal, title screen | ok |
 | Save state → JSON → restore: 200,000 instructions in lockstep, same RAM, AY, frame | ok |
 | Restoring a state with another ROM is refused | ok |
+| Step over a JSR: returns after the subroutine, exact cycle count | ok |
 
 Emulation speed: ~75× real time (`--release`, one core); a full 8 KB load
 (~58 s of tape) takes 0.8 s.
@@ -65,5 +66,6 @@ tests/
 - The ULA's horizontal phase relative to the CPU and the 50/60 Hz switch
   point within a frame are approximations; no border is drawn.
 - AY: no stereo/filter modelling, the DAC curve is a standard table.
-- The debugger only displays the state: no pause, step or breakpoints yet.
+- Debugger: pause, step, step over and frame step, but no breakpoints,
+  memory viewer or watchpoints yet.
 - Oric-1 (BASIC 1.0 ROM, different keyboard routine addresses) not tested.

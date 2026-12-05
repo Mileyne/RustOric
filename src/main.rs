@@ -14,6 +14,10 @@
 //! F3 = rewind tape, F4 = start/stop recording CSAVE output to a .tap,
 //! F5 = save state, F6 = load state, F10 = debug panel, F12 = quit, hold
 //! Tab = turbo. Esc is the Oric's ESC key.
+//!
+//! Debugger: F7 = pause / resume, F8 = step one instruction (held: repeats),
+//! Shift+F8 = step over (runs a JSR until it returns), F9 = run to the end
+//! of the frame. Pausing shows the debug panel.
 
 mod frontend;
 
@@ -24,7 +28,7 @@ use rustoric::ula::{HEIGHT, WIDTH};
 use rustoric::{Key, Oric, Recorder, Tape};
 use sdl2::audio::{AudioQueue, AudioSpecDesired};
 use sdl2::event::Event;
-use sdl2::keyboard::{Keycode, Scancode};
+use sdl2::keyboard::{Keycode, Mod, Scancode};
 use sdl2::pixels::PixelFormatEnum;
 use sdl2::rect::Rect;
 use sdl2::render::BlendMode;
@@ -133,6 +137,13 @@ fn tape_key(path: &str) -> String {
         .unwrap_or_else(|| "tape".into())
 }
 
+/// Debugger request, executed while paused.
+enum Step {
+    Instruction,
+    Over,
+    Frame,
+}
+
 /// Game area: the largest 240×224 rectangle (aspect kept) centred in the
 /// window.
 fn game_rect(win_w: u32, win_h: u32) -> Rect {
@@ -219,6 +230,8 @@ fn main() -> Result<(), String> {
     let mut title = String::new();
     let text = TextRenderer::new()?;
     let mut show_debug = false;
+    let mut paused = false;
+    let mut step: Option<Step> = None;
     let mut perf = Perf::default();
     let mut osd: Option<(String, Instant)> = None;
     // UI layer (debug panel, messages) at window resolution, ARGB.
@@ -237,12 +250,41 @@ fn main() -> Result<(), String> {
                     }
                     Err(e) => eprintln!("{e}"),
                 },
+                // Stepping keys repeat when held.
+                Event::KeyDown {
+                    scancode: Some(Scancode::F8),
+                    keymod,
+                    ..
+                } => {
+                    paused = true;
+                    show_debug = true;
+                    step = Some(if keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD) {
+                        Step::Over
+                    } else {
+                        Step::Instruction
+                    });
+                }
+                Event::KeyDown {
+                    scancode: Some(Scancode::F9),
+                    ..
+                } => {
+                    paused = true;
+                    show_debug = true;
+                    step = Some(Step::Frame);
+                }
                 Event::KeyDown {
                     scancode: Some(sc),
                     keycode,
                     repeat: false,
                     ..
                 } => match sc {
+                    Scancode::F7 => {
+                        paused = !paused;
+                        if paused {
+                            show_debug = true;
+                        }
+                        next = Instant::now();
+                    }
                     Scancode::F1 => oric.nmi_button(),
                     Scancode::F2 => {
                         oric.hard_reset();
@@ -348,14 +390,25 @@ fn main() -> Result<(), String> {
         let turbo = turbo_key
             || (args.fast_tape && tape_running)
             || (args.fast_boot && !booted && oric.bus.ula.frames < 500);
-        let frames = if turbo { TURBO_FRAMES } else { 1 };
-        let started = Instant::now();
-        for _ in 0..frames {
-            oric.run_frame();
+        if paused {
+            match step.take() {
+                Some(Step::Instruction) => {
+                    oric.step();
+                }
+                Some(Step::Over) => oric.step_over(),
+                Some(Step::Frame) => oric.run_frame(),
+                None => {}
+            }
+        } else {
+            let frames = if turbo { TURBO_FRAMES } else { 1 };
+            let started = Instant::now();
+            for _ in 0..frames {
+                oric.run_frame();
+            }
+            perf.push(started.elapsed().as_micros() as u64 / frames as u64);
         }
-        perf.push(started.elapsed().as_micros() as u64 / frames as u64);
         let samples = oric.bus.ay.take_samples();
-        if !turbo && queue.size() < (SAMPLE_RATE as u32 / 5) * 4 {
+        if !turbo && !paused && queue.size() < (SAMPLE_RATE as u32 / 5) * 4 {
             let out: Vec<f32> = samples
                 .iter()
                 .map(|&s| {
@@ -398,7 +451,7 @@ fn main() -> Result<(), String> {
             ui_buf.clear();
             ui_buf.resize(w * h, 0);
             if show_debug {
-                debug::render(&mut ui_buf, w, h, &oric, &text, &perf);
+                debug::render(&mut ui_buf, w, h, &oric, &text, &perf, paused);
             }
             if let Some((msg, _)) = &osd {
                 debug::render_osd(&mut ui_buf, w, h, &text, msg);

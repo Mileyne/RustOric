@@ -54,6 +54,9 @@ Requires SDL2 (`brew install sdl2`). The library builds without it:
 | F3 | rewind tape |
 | F4 | start / stop recording (CSAVE → `recording-*.tap`) |
 | F5 / F6 | save / load state |
+| F7 | pause / resume (shows the debug panel) |
+| F8 / Shift+F8 | step one instruction / step over a JSR (held: repeats) |
+| F9 | run to the end of the frame |
 | F10 | debug panel |
 | F12 | quit |
 | Tab (held) | turbo |
@@ -68,7 +71,10 @@ position) and is refused with a different ROM. The library exposes it as
 `Oric::snapshot` / `Oric::restore` with the `serde` feature.
 
 **Debug panel** (F10): CPU registers and flags, disassembly from PC, VIA,
-AY channels, ULA mode and beam line, tape motor and position, frame timing.
+AY channels, ULA mode and beam position, tape motor and position, frame
+timing. F7 pauses; while paused, F8 steps one instruction, Shift+F8 steps
+over a subroutine call and F9 runs to the end of the frame; the screen shows
+what the beam has drawn so far.
 
 ## Tests
 

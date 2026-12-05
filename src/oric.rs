@@ -199,6 +199,26 @@ impl Oric {
         self.cpu.step(&mut self.bus)
     }
 
+    /// Debugger "step over": a JSR runs until it returns to the next
+    /// instruction with the stack back at its level (interrupts taken
+    /// meanwhile run too); anything else is a single step. Gives up after
+    /// 10 s of emulated time, for subroutines that never return.
+    pub fn step_over(&mut self) {
+        let (pc, s) = (self.cpu.pc, self.cpu.s);
+        self.step();
+        if self.bus.peek(pc) != 0x20 {
+            return;
+        }
+        let ret = pc.wrapping_add(3);
+        let limit = self.bus.cycles + 10 * crate::CPU_CLOCK as u64;
+        while !(self.cpu.pc == ret && self.cpu.s == s)
+            && self.bus.cycles < limit
+            && !self.cpu.jammed
+        {
+            self.step();
+        }
+    }
+
     /// Runs until the ULA completes a frame (20 ms at 50 Hz).
     pub fn run_frame(&mut self) {
         while !self.bus.ula.take_frame_ready() {

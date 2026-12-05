@@ -1,6 +1,7 @@
 //! Debug panel (as in Macoleco): semi-transparent strip on the left of the
 //! window with the CPU registers, the disassembly from PC, the state of the
-//! VIA, AY, ULA and tape, and the frame timing. F10 toggles it.
+//! VIA, AY, ULA and tape, and the frame timing. F10 toggles it; when the
+//! emulation is paused (F7) it also lists the stepping keys.
 
 use rustoric::Oric;
 
@@ -66,6 +67,7 @@ pub fn render(
     oric: &Oric,
     tr: &TextRenderer,
     perf: &Perf,
+    paused: bool,
 ) {
     fill(buf, win_w, win_h, 0, 0, DEBUG_W, win_h, BG);
     let mut p = Painter {
@@ -79,6 +81,10 @@ pub fn render(
     let cpu = &oric.cpu;
     let bus = &oric.bus;
 
+    if paused {
+        p.head("── PAUSE ──");
+        p.line("F7 run   F8 step   ⇧F8 over   F9 frame", GRN);
+    }
     p.head("── CPU 6502 ──");
     p.line(
         &format!(
@@ -183,10 +189,11 @@ pub fn render(
     p.head("── ULA ──");
     p.line(
         &format!(
-            "{} {} Hz   line {:3}   frame {}",
+            "{} {} Hz   line {:3} cyc {:2}   frame {}",
             if u.mode & 4 != 0 { "HIRES" } else { "TEXT" },
             if u.mode & 2 != 0 { 50 } else { 60 },
             u.line,
+            u.cycle,
             u.frames
         ),
         FG,

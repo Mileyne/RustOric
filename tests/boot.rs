@@ -53,6 +53,23 @@ fn keyboard_and_basic() {
     assert!(oric.screen_text().iter().any(|l| l.trim() == "42 OK"));
 }
 
+#[test]
+fn step_over_runs_a_whole_subroutine() {
+    let Some(mut oric) = boot() else { return };
+    // 0400: JSR 0410 ; NOP     0410: LDX #0 ; DEX ; BNE -3 ; RTS
+    oric.bus.ram[0x400..0x404].copy_from_slice(&[0x20, 0x10, 0x04, 0xEA]);
+    oric.bus.ram[0x410..0x416].copy_from_slice(&[0xA2, 0x00, 0xCA, 0xD0, 0xFD, 0x60]);
+    oric.cpu.pc = 0x0400;
+    oric.cpu.p |= rust6502::flags::I; // no IRQ: exact cycle count
+    let start = oric.bus.cycles;
+    oric.step_over();
+    assert_eq!(oric.cpu.pc, 0x0403);
+    // JSR 6 + LDX 2 + 256 × (DEX 2 + BNE 3) − 1 + RTS 6
+    assert_eq!(oric.bus.cycles - start, 6 + 2 + 256 * 5 - 1 + 6);
+    oric.step_over(); // NOP: single step
+    assert_eq!(oric.cpu.pc, 0x0404);
+}
+
 fn screen_has(oric: &Oric, text: &str) -> bool {
     oric.screen_text().iter().any(|l| l.contains(text))
 }
