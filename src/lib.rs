@@ -13,8 +13,10 @@ pub mod ula;
 pub mod via;
 
 pub use keyboard::Key;
+#[cfg(feature = "serde")]
+pub use oric::Snapshot;
 pub use oric::{Oric, OricBus};
-pub use tape::{Recorder, Tape, TapProgram};
+pub use tape::{Recorder, TapProgram, Tape};
 
 /// CPU clock (Hz).
 pub const CPU_CLOCK: u32 = 1_000_000;

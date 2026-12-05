@@ -22,9 +22,16 @@ pub const PALETTE: [u32; 8] = [
     0x000000, 0xFF0000, 0x00FF00, 0xFFFF00, 0x0000FF, 0xFF00FF, 0x00FFFF, 0xFFFFFF,
 ];
 
+#[cfg(feature = "serde")]
+fn blank_frame() -> Vec<u8> {
+    vec![0; WIDTH * HEIGHT]
+}
+
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Ula {
-    /// Colour indices (0-7), `WIDTH` × `HEIGHT`.
+    /// Colour indices (0-7), `WIDTH` × `HEIGHT` (not saved: redrawn).
+    #[cfg_attr(feature = "serde", serde(skip, default = "blank_frame"))]
     pub frame: Vec<u8>,
     pub line: u32,
     pub cycle: u32,

@@ -22,6 +22,7 @@ pub mod irq {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Via {
     pub orb: u8,
     pub ora: u8,

@@ -28,8 +28,14 @@ pub enum Key {
 pub fn position(key: Key) -> Option<(u8, u8)> {
     use Key::*;
     const COLS: [&str; 8] = [
-        "7JMK\0UY8", "NT69,IHL", "5RB;.OG0", "VF4-\0PE/", "\0\0\0\0\0\0\0\0", "1\0Z\0\0\0A\0",
-        "XQ2\\\0]S\0", "3DC'\0[W=",
+        "7JMK\0UY8",
+        "NT69,IHL",
+        "5RB;.OG0",
+        "VF4-\0PE/",
+        "\0\0\0\0\0\0\0\0",
+        "1\0Z\0\0\0A\0",
+        "XQ2\\\0]S\0",
+        "3DC'\0[W=",
     ];
     let pos = match key {
         Space => (4, 0),
@@ -50,7 +56,9 @@ pub fn position(key: Key) -> Option<(u8, u8)> {
                 return None;
             }
             return COLS.iter().enumerate().find_map(|(col, s)| {
-                s.chars().position(|k| k == c).map(|row| (row as u8, col as u8))
+                s.chars()
+                    .position(|k| k == c)
+                    .map(|row| (row as u8, col as u8))
             });
         }
     };

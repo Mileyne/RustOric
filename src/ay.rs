@@ -37,6 +37,7 @@ const MASKS: [u8; 16] = [
 ];
 
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Ay {
     pub regs: [u8; 16],
     pub address: u8,
@@ -58,6 +59,7 @@ pub struct Ay {
     phase: u32,
     acc: f32,
     acc_n: u32,
+    #[cfg_attr(feature = "serde", serde(skip))]
     samples: Vec<f32>,
 }
 
@@ -100,6 +102,10 @@ impl Ay {
     /// Output sample rate (default 44.1 kHz).
     pub fn set_sample_rate(&mut self, rate: u32) {
         self.sample_rate = rate;
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
     }
 
     /// One bus transaction with the given control lines and data.
@@ -147,7 +153,11 @@ impl Ay {
     }
 
     fn env_level(&self) -> u8 {
-        if self.env_attack { self.env_step } else { 15 - self.env_step }
+        if self.env_attack {
+            self.env_step
+        } else {
+            15 - self.env_step
+        }
     }
 
     /// Advances the envelope by one step.
@@ -229,7 +239,11 @@ impl Ay {
             let noise = self.noise_out || mixer & (8 << ch) != 0;
             if tone && noise {
                 let vol = self.regs[8 + ch];
-                let level = if vol & 0x10 != 0 { self.env_level() } else { vol & 0x0F };
+                let level = if vol & 0x10 != 0 {
+                    self.env_level()
+                } else {
+                    vol & 0x0F
+                };
                 out += LEVELS[level as usize];
             }
         }

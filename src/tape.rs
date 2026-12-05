@@ -59,7 +59,9 @@ fn parse(tap: &[u8]) -> Result<Vec<Block<'_>>, TapError> {
             break;
         }
         if i == sync_start || tap[i] != 0x24 {
-            return Err(TapError(format!("synchro 16h…24h expected at offset {sync_start}")));
+            return Err(TapError(format!(
+                "synchro 16h…24h expected at offset {sync_start}"
+            )));
         }
         i += 1;
         let hdr = tap
@@ -112,8 +114,16 @@ fn push_byte(bits: &mut Vec<bool>, b: u8) {
 }
 
 /// Tape player: a .tap image turned into a bit stream.
+///
+/// Saved as the .tap image plus the position; the bit stream is rebuilt.
 #[derive(Debug, Clone)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "TapeState", try_from = "TapeState")
+)]
 pub struct Tape {
+    tap: Vec<u8>,
     bits: Vec<bool>,
     pos: usize,
     /// Cycles elapsed in the current bit.
@@ -143,11 +153,17 @@ impl Tape {
         }
         bits.extend([true; LEAD_IN_BITS]);
         Ok(Tape {
+            tap: tap.to_vec(),
             bits,
             pos: 0,
             phase: 0,
             programs: parsed.into_iter().map(|(p, _, _)| p).collect(),
         })
+    }
+
+    /// The .tap image being played.
+    pub fn image(&self) -> &[u8] {
+        &self.tap
     }
 
     pub fn rewind(&mut self) {
@@ -171,13 +187,48 @@ impl Tape {
 
     /// One cycle with the motor running.
     pub fn tick(&mut self) {
-        let Some(&bit) = self.bits.get(self.pos) else { return };
+        let Some(&bit) = self.bits.get(self.pos) else {
+            return;
+        };
         self.phase += 1;
         let len = HALF_SHORT + if bit { HALF_SHORT } else { HALF_LONG };
         if self.phase >= len {
             self.phase = 0;
             self.pos += 1;
         }
+    }
+}
+
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct TapeState {
+    tap: Vec<u8>,
+    pos: usize,
+    phase: u32,
+}
+
+#[cfg(feature = "serde")]
+impl From<Tape> for TapeState {
+    fn from(t: Tape) -> Self {
+        TapeState {
+            tap: t.tap,
+            pos: t.pos,
+            phase: t.phase,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<TapeState> for Tape {
+    type Error = TapError;
+    fn try_from(s: TapeState) -> Result<Self, TapError> {
+        let mut t = Tape::from_tap(&s.tap)?;
+        if s.pos > t.bits.len() {
+            return Err(TapError("tape position past the end".into()));
+        }
+        t.pos = s.pos;
+        t.phase = s.phase;
+        Ok(t)
     }
 }
 

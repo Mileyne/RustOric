@@ -15,7 +15,11 @@ fn boots_to_ready() {
         oric.run_frame();
     }
     let screen = oric.screen_text();
-    assert!(screen.iter().any(|l| l.contains("ORIC EXTENDED BASIC V1.1")));
+    assert!(
+        screen
+            .iter()
+            .any(|l| l.contains("ORIC EXTENDED BASIC V1.1"))
+    );
     assert_eq!(screen.iter().filter(|l| l.trim() == "Ready").count(), 1);
 }
 
@@ -67,7 +71,11 @@ fn loads_mushroom_from_tape() {
     for _ in 0..50 {
         oric.run_frame();
     }
-    assert_eq!(oric.bus.tape.as_ref().unwrap().progress(), 0.0, "tape still before CLOAD");
+    assert_eq!(
+        oric.bus.tape.as_ref().unwrap().progress(),
+        0.0,
+        "tape still before CLOAD"
+    );
     type_and_wait(&mut oric, "CLOAD\"\"\n");
     let mut frames = 0;
     while !screen_has(&oric, "MUSHROOM  MANIA") {

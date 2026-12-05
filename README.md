@@ -53,9 +53,22 @@ Requires SDL2 (`brew install sdl2`). The library builds without it:
 | F2 | power cycle |
 | F3 | rewind tape |
 | F4 | start / stop recording (CSAVE → `recording-*.tap`) |
+| F5 / F6 | save / load state |
+| F10 | debug panel |
+| F12 | quit |
 | Tab (held) | turbo |
 
 A .tap file can also be dropped on the window.
+
+**Save states**: one slot per program (the name of the last tape inserted,
+or `basic`), stored as JSON in
+`~/Library/Application Support/RustOric/saves/`. A state holds the whole
+machine (CPU and its interrupt pipeline, RAM, VIA, AY, ULA, tape and its
+position) and is refused with a different ROM. The library exposes it as
+`Oric::snapshot` / `Oric::restore` with the `serde` feature.
+
+**Debug panel** (F10): CPU registers and flags, disassembly from PC, VIA,
+AY channels, ULA mode and beam line, tape motor and position, frame timing.
 
 ## Tests
 
@@ -65,7 +78,8 @@ cargo test --release
 
 Unit tests for each chip, and whole-machine tests with the ROM: boot to
 `Ready`, BASIC typed through the keyboard matrix, CSAVE → recording → CLOAD
-→ RUN round trip, and loading a game (`tapes/mushroom.tap`, not
+→ RUN round trip, save state → JSON → restore running in lockstep with the
+original, and loading a game (`tapes/mushroom.tap`, not
 version-controlled) up to its title screen. Missing files are skipped.
 
 ## License

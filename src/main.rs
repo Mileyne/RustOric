@@ -12,17 +12,26 @@
 //! Keys: letters follow the host layout, the other keys their position on a
 //! QWERTY keyboard. Alt = FUNCT. F1 = reset button (NMI), F2 = power cycle,
 //! F3 = rewind tape, F4 = start/stop recording CSAVE output to a .tap,
-//! hold Tab = turbo, Esc… is the Oric's ESC key; quit by closing the window.
+//! F5 = save state, F6 = load state, F10 = debug panel, F12 = quit, hold
+//! Tab = turbo. Esc is the Oric's ESC key.
+
+mod frontend;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use rustoric::{Key, Oric, Recorder, Tape};
 use rustoric::ula::{HEIGHT, WIDTH};
+use rustoric::{Key, Oric, Recorder, Tape};
 use sdl2::audio::{AudioQueue, AudioSpecDesired};
 use sdl2::event::Event;
 use sdl2::keyboard::{Keycode, Scancode};
 use sdl2::pixels::PixelFormatEnum;
+use sdl2::rect::Rect;
+use sdl2::render::BlendMode;
+
+use frontend::debug::{self, Perf};
+use frontend::savestate;
+use frontend::text::TextRenderer;
 
 const SCALE: u32 = 3;
 const SAMPLE_RATE: i32 = 44_100;
@@ -98,11 +107,15 @@ fn parse_args() -> Result<Args, String> {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--rom" => args.rom = it.next().ok_or("--rom needs a file")?,
-            "--type" => args.type_text = Some(it.next().ok_or("--type needs text")?.replace("\\n", "\n")),
+            "--type" => {
+                args.type_text = Some(it.next().ok_or("--type needs text")?.replace("\\n", "\n"))
+            }
             "--fast-boot" => args.fast_boot = true,
             "--fast-tape" => args.fast_tape = true,
             "-h" | "--help" => {
-                println!("usage: rustoric [--rom FILE] [--type TEXT] [--fast-boot] [--fast-tape] [FILE.tap]");
+                println!(
+                    "usage: rustoric [--rom FILE] [--type TEXT] [--fast-boot] [--fast-tape] [FILE.tap]"
+                );
                 std::process::exit(0);
             }
             _ if a.starts_with('-') => return Err(format!("unknown option {a}")),
@@ -110,6 +123,30 @@ fn parse_args() -> Result<Args, String> {
         }
     }
     Ok(args)
+}
+
+/// Save-state slot of a tape: its file name without extension.
+fn tape_key(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "tape".into())
+}
+
+/// Game area: the largest 240×224 rectangle (aspect kept) centred in the
+/// window.
+fn game_rect(win_w: u32, win_h: u32) -> Rect {
+    let scale = (win_w as f32 / WIDTH as f32).min(win_h as f32 / HEIGHT as f32);
+    let (w, h) = (
+        (WIDTH as f32 * scale) as u32,
+        (HEIGHT as f32 * scale) as u32,
+    );
+    Rect::new(
+        ((win_w - w) / 2) as i32,
+        ((win_h - h) / 2) as i32,
+        w.max(1),
+        h.max(1),
+    )
 }
 
 fn insert_tap(oric: &mut Oric, path: &str) -> Result<(), String> {
@@ -141,9 +178,11 @@ fn main() -> Result<(), String> {
     if let Some(t) = &args.type_text {
         pending.push_str(t);
     }
+    let mut save_key = "basic".to_string();
     if let Some(path) = &args.tap {
         insert_tap(&mut oric, path)?;
         pending.push_str("CLOAD\"\"\n");
+        save_key = tape_key(path);
     }
     let mut booted = false;
     let mut ready_frames = 0;
@@ -158,9 +197,6 @@ fn main() -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
     let mut canvas = window.into_canvas().build().map_err(|e| e.to_string())?;
-    canvas
-        .set_logical_size(WIDTH as u32, HEIGHT as u32)
-        .map_err(|e| e.to_string())?;
     let creator = canvas.texture_creator();
     let mut texture = creator
         .create_texture_streaming(PixelFormatEnum::ARGB8888, WIDTH as u32, HEIGHT as u32)
@@ -181,17 +217,26 @@ fn main() -> Result<(), String> {
     let mut next = Instant::now();
     let mut dc = 0.0f32;
     let mut title = String::new();
+    let text = TextRenderer::new()?;
+    let mut show_debug = false;
+    let mut perf = Perf::default();
+    let mut osd: Option<(String, Instant)> = None;
+    // UI layer (debug panel, messages) at window resolution, ARGB.
+    let mut ui_buf: Vec<u32> = Vec::new();
+    let mut ui_size = (0, 0);
+    let mut ui_tex = None;
 
     'main: loop {
         for event in events.poll_iter() {
             match event {
                 Event::Quit { .. } => break 'main,
-                Event::DropFile { filename, .. } => {
-                    match insert_tap(&mut oric, &filename) {
-                        Ok(()) => pending.push_str("CLOAD\"\"\n"),
-                        Err(e) => eprintln!("{e}"),
+                Event::DropFile { filename, .. } => match insert_tap(&mut oric, &filename) {
+                    Ok(()) => {
+                        pending.push_str("CLOAD\"\"\n");
+                        save_key = tape_key(&filename);
                     }
-                }
+                    Err(e) => eprintln!("{e}"),
+                },
                 Event::KeyDown {
                     scancode: Some(sc),
                     keycode,
@@ -229,6 +274,40 @@ fn main() -> Result<(), String> {
                             println!("recording: type CSAVE\"NAME\", then F4 again");
                         }
                     },
+                    Scancode::F5 => {
+                        let msg = match savestate::save(&oric, &save_key) {
+                            Ok(path) => {
+                                println!("[savestate] saved {}", path.display());
+                                "État sauvegardé".to_string()
+                            }
+                            Err(e) => {
+                                eprintln!("[savestate] save failed: {e}");
+                                "Échec de la sauvegarde".to_string()
+                            }
+                        };
+                        osd = Some((msg, Instant::now()));
+                    }
+                    Scancode::F6 => {
+                        let msg = match savestate::load(&mut oric, &save_key) {
+                            Ok(path) => {
+                                println!("[savestate] loaded {}", path.display());
+                                for (_, k) in pressed.drain() {
+                                    oric.set_key(k, false);
+                                }
+                                pending.clear();
+                                booted = true;
+                                next = Instant::now();
+                                "État chargé".to_string()
+                            }
+                            Err(e) => {
+                                eprintln!("[savestate] load failed: {e}");
+                                format!("Chargement impossible : {e}")
+                            }
+                        };
+                        osd = Some((msg, Instant::now()));
+                    }
+                    Scancode::F10 => show_debug = !show_debug,
+                    Scancode::F12 => break 'main,
                     Scancode::Tab => turbo_key = true,
                     _ => {
                         if let Some(k) = oric_key(sc, keycode) {
@@ -264,12 +343,17 @@ fn main() -> Result<(), String> {
             oric.type_text(&std::mem::take(&mut pending));
         }
 
-        let tape_running = oric.bus.motor_on() && oric.bus.tape.as_ref().is_some_and(|t| !t.at_end());
-        let turbo = turbo_key || (args.fast_tape && tape_running) || (args.fast_boot && !booted && oric.bus.ula.frames < 500);
+        let tape_running =
+            oric.bus.motor_on() && oric.bus.tape.as_ref().is_some_and(|t| !t.at_end());
+        let turbo = turbo_key
+            || (args.fast_tape && tape_running)
+            || (args.fast_boot && !booted && oric.bus.ula.frames < 500);
         let frames = if turbo { TURBO_FRAMES } else { 1 };
+        let started = Instant::now();
         for _ in 0..frames {
             oric.run_frame();
         }
+        perf.push(started.elapsed().as_micros() as u64 / frames as u64);
         let samples = oric.bus.ay.take_samples();
         if !turbo && queue.size() < (SAMPLE_RATE as u32 / 5) * 4 {
             let out: Vec<f32> = samples
@@ -291,8 +375,47 @@ fn main() -> Result<(), String> {
                 }
             })
             .map_err(|e| e.to_string())?;
+        let (win_w, win_h) = canvas.output_size()?;
         canvas.clear();
-        canvas.copy(&texture, None, None)?;
+        canvas.copy(&texture, None, game_rect(win_w, win_h))?;
+
+        if osd
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() >= Duration::from_millis(1500))
+        {
+            osd = None;
+        }
+        if show_debug || osd.is_some() {
+            let (w, h) = (win_w as usize, win_h as usize);
+            if ui_size != (w, h) {
+                let mut t = creator
+                    .create_texture_streaming(PixelFormatEnum::ARGB8888, win_w, win_h)
+                    .map_err(|e| e.to_string())?;
+                t.set_blend_mode(BlendMode::Blend);
+                ui_tex = Some(t);
+                ui_size = (w, h);
+            }
+            ui_buf.clear();
+            ui_buf.resize(w * h, 0);
+            if show_debug {
+                debug::render(&mut ui_buf, w, h, &oric, &text, &perf);
+            }
+            if let Some((msg, _)) = &osd {
+                debug::render_osd(&mut ui_buf, w, h, &text, msg);
+            }
+            if let Some(t) = &mut ui_tex {
+                t.with_lock(None, |buf, pitch| {
+                    for (y, row) in ui_buf.chunks_exact(w).enumerate() {
+                        let line = &mut buf[y * pitch..][..w * 4];
+                        for (d, &s) in line.as_chunks_mut::<4>().0.iter_mut().zip(row) {
+                            d.copy_from_slice(&s.to_le_bytes());
+                        }
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+                canvas.copy(t, None, None)?;
+            }
+        }
         canvas.present();
 
         let new_title = match (&oric.bus.tape, tape_running, &oric.bus.recorder) {
@@ -301,7 +424,10 @@ fn main() -> Result<(), String> {
             _ => "RustOric".to_string(),
         };
         if new_title != title {
-            canvas.window_mut().set_title(&new_title).map_err(|e| e.to_string())?;
+            canvas
+                .window_mut()
+                .set_title(&new_title)
+                .map_err(|e| e.to_string())?;
             title = new_title;
         }
 

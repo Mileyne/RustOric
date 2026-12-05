@@ -292,7 +292,11 @@ impl Oric {
                 (0..40)
                     .map(|col| {
                         let b = self.bus.ram[0xBB80 + row * 40 + col] & 0x7F;
-                        if b < 0x20 || b == 0x7F { ' ' } else { b as char }
+                        if b < 0x20 || b == 0x7F {
+                            ' '
+                        } else {
+                            b as char
+                        }
                     })
                     .collect::<String>()
                     .trim_end()
@@ -303,6 +307,80 @@ impl Oric {
 
     /// Frame as 0xRRGGBB pixels.
     pub fn frame_rgb(&self) -> impl Iterator<Item = u32> + '_ {
-        self.bus.ula.frame.iter().map(|&c| crate::ula::PALETTE[c as usize])
+        self.bus
+            .ula
+            .frame
+            .iter()
+            .map(|&c| crate::ula::PALETTE[c as usize])
+    }
+}
+
+#[cfg(feature = "serde")]
+/// FNV-1a hash of the ROM, to refuse restoring a state with another ROM.
+fn rom_hash(rom: &[u8]) -> u64 {
+    rom.iter().fold(0xCBF2_9CE4_8422_2325, |h, &b| {
+        (h ^ b as u64).wrapping_mul(0x0100_0000_01B3)
+    })
+}
+
+/// Complete machine state (save states). The ROM itself is not included,
+/// only its hash; keys held and pending auto-typing are not saved.
+#[cfg(feature = "serde")]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Snapshot {
+    pub rom_hash: u64,
+    pub cpu: Cpu,
+    pub ram: Vec<u8>,
+    pub via: Via,
+    pub ay: Ay,
+    pub ula: Ula,
+    pub tape: Option<Tape>,
+    pub cycles: u64,
+    pub nmi_hold: u32,
+}
+
+#[cfg(feature = "serde")]
+impl Oric {
+    pub fn snapshot(&self) -> Snapshot {
+        let b = &self.bus;
+        Snapshot {
+            rom_hash: rom_hash(&b.rom),
+            cpu: self.cpu.clone(),
+            ram: b.ram.to_vec(),
+            via: b.via.clone(),
+            ay: b.ay.clone(),
+            ula: b.ula.clone(),
+            tape: b.tape.clone(),
+            cycles: b.cycles,
+            nmi_hold: b.nmi_hold,
+        }
+    }
+
+    /// Restores a snapshot taken with the same ROM. The machine is left
+    /// untouched on error.
+    pub fn restore(&mut self, s: Snapshot) -> Result<(), String> {
+        if s.rom_hash != rom_hash(&self.bus.rom) {
+            return Err("state saved with another ROM".into());
+        }
+        let ram: Box<[u8; 0x10000]> = s
+            .ram
+            .into_boxed_slice()
+            .try_into()
+            .map_err(|_| "RAM must be 64 KB".to_string())?;
+        let rate = self.bus.ay.sample_rate();
+        let b = &mut self.bus;
+        b.ram = ram;
+        b.via = s.via;
+        b.ay = s.ay;
+        b.ay.set_sample_rate(rate);
+        b.ula = s.ula;
+        b.tape = s.tape;
+        b.cycles = s.cycles;
+        b.nmi_hold = s.nmi_hold;
+        b.keyboard.release_all();
+        self.cpu = s.cpu;
+        self.typing.queue.clear();
+        self.typing.current = None;
+        Ok(())
     }
 }

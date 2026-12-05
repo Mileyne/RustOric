@@ -15,6 +15,8 @@
 | `PRINT 6*7;"OK"` typed through the matrix | ok |
 | CSAVE → recorded .tap → NEW → CLOAD → RUN | ok |
 | Mushroom Mania (.tap) loaded from the signal, title screen | ok |
+| Save state → JSON → restore: 200,000 instructions in lockstep, same RAM, AY, frame | ok |
+| Restoring a state with another ROM is refused | ok |
 
 Emulation speed: ~75× real time (`--release`, one core); a full 8 KB load
 (~58 s of tape) takes 0.8 s.
@@ -32,8 +34,13 @@ src/
   keyboard.rs  — matrix and character → keys mapping
   tape.rs      — .tap → CB1 signal, PB7 → bytes recorder
   main.rs      — SDL2 frontend (feature `frontend`, default)
+  frontend/
+    savestate.rs — save states (JSON, one slot per program)
+    debug.rs     — debug panel and on-screen messages
+    text.rs      — system-font text rendering (fontdue)
 tests/
   boot.rs      — whole-machine tests with the ROM
+  savestate.rs — snapshot round trip (`serde` feature)
 ```
 
 ## Hardware details checked against the ROM
@@ -58,5 +65,5 @@ tests/
 - The ULA's horizontal phase relative to the CPU and the 50/60 Hz switch
   point within a frame are approximations; no border is drawn.
 - AY: no stereo/filter modelling, the DAC curve is a standard table.
-- Save states and a debugger (as in Macoleco) are still to be added.
+- The debugger only displays the state: no pause, step or breakpoints yet.
 - Oric-1 (BASIC 1.0 ROM, different keyboard routine addresses) not tested.

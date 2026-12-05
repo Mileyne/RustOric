@@ -11,10 +11,20 @@ rust6502 = { git = "https://github.com/Mileyne/Rust6502" }
 # Optionnelle : uniquement pour le binaire SDL2 (feature `frontend`, active
 # par défaut). La bibliothèque et ses tests n'en dépendent pas.
 sdl2 = { version = "0.38", optional = true }
+# Optionnelle : sérialisation de l'état complet (save states). `--features serde`.
+serde = { version = "1", features = ["derive"], optional = true }
+# Frontend uniquement : save states en JSON, dossier de données, police.
+serde_json = { version = "1", optional = true }
+dirs = { version = "5", optional = true }
+fontdue = { version = "0.9", optional = true }
 
 [features]
 default = ["frontend"]
-frontend = ["dep:sdl2"]
+serde = ["dep:serde", "rust6502/serde"]
+frontend = ["dep:sdl2", "serde", "dep:serde_json", "dep:dirs", "dep:fontdue"]
+
+[dev-dependencies]
+serde_json = "1"
 
 [[bin]]
 name = "rustoric"
