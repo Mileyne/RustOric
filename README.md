@@ -32,9 +32,14 @@ in `roms/`, or pass `--rom FILE` (or set `RUSTORIC_ROM`).
 ## Usage
 
 ```sh
-cargo run --release -- game.tap          # inserts the tape and types CLOAD""
+cargo run --release -- game.tap          # inserts the tape, types CLOAD"" at the prompt
 cargo run --release -- --type 'PRINT 1+1\n'
+cargo run --release -- --fast-boot --fast-tape game.tap
 ```
+
+Everything runs in real time by default (boot ~2.5 s, an 8 KB tape about a
+minute). `--fast-boot` runs flat out until the BASIC prompt, `--fast-tape`
+while the tape motor is on (a one-minute load then takes under a second).
 
 Requires SDL2 (`brew install sdl2`). The library builds without it:
 `--no-default-features`.
@@ -50,8 +55,7 @@ Requires SDL2 (`brew install sdl2`). The library builds without it:
 | F4 | start / stop recording (CSAVE → `recording-*.tap`) |
 | Tab (held) | turbo |
 
-The emulation runs flat out while the tape motor is on: a 60-second load
-takes under a second. A .tap file can also be dropped on the window.
+A .tap file can also be dropped on the window.
 
 ## Tests
 

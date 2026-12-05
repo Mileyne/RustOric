@@ -55,13 +55,19 @@ fn screen_has(oric: &Oric, text: &str) -> bool {
 
 #[test]
 fn loads_mushroom_from_tape() {
-    let Some(mut oric) = boot() else { return };
+    let Some(mut oric) = oric() else { return };
     let Ok(tap) = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tapes/mushroom.tap")) else {
         return;
     };
     let tape = rustoric::Tape::from_tap(&tap).unwrap();
     assert_eq!(tape.programs[0].start, 0x1000);
+    // Inserted at power-on: the motor must stay off through the boot.
     oric.insert_tape(tape);
+    assert!(oric.run_until_ready(500));
+    for _ in 0..50 {
+        oric.run_frame();
+    }
+    assert_eq!(oric.bus.tape.as_ref().unwrap().progress(), 0.0, "tape still before CLOAD");
     type_and_wait(&mut oric, "CLOAD\"\"\n");
     let mut frames = 0;
     while !screen_has(&oric, "MUSHROOM  MANIA") {

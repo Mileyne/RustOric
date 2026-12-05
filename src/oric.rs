@@ -54,8 +54,11 @@ impl OricBus {
         }
     }
 
+    /// Tape relay. PB6 must be driven high: as an input (the state after
+    /// reset, until the ROM sets DDRB about 1.5 s later) its weak pull-up
+    /// cannot switch the relay transistor.
     pub fn motor_on(&self) -> bool {
-        self.via.pb_out() & 0x40 != 0
+        self.via.ddrb & self.via.orb & 0x40 != 0
     }
 
     fn via_read(&mut self, reg: u8) -> u8 {

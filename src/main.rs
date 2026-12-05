@@ -1,12 +1,13 @@
 //! SDL2 frontend.
 //!
 //! ```text
-//! rustoric [--rom FILE] [--type TEXT] [FILE.tap]
+//! rustoric [--rom FILE] [--type TEXT] [--fast-boot] [--fast-tape] [FILE.tap]
 //! ```
 //!
 //! A .tap given on the command line (or dropped on the window) is inserted
-//! and `CLOAD""` is typed automatically. Emulation runs flat out while the
-//! tape motor is on.
+//! and `CLOAD""` is typed automatically once BASIC is ready. Everything runs
+//! in real time by default; `--fast-boot` runs flat out until the BASIC
+//! prompt, `--fast-tape` while the tape motor is on.
 //!
 //! Keys: letters follow the host layout, the other keys their position on a
 //! QWERTY keyboard. Alt = FUNCT. F1 = reset button (NMI), F2 = power cycle,
@@ -81,6 +82,8 @@ struct Args {
     rom: String,
     tap: Option<String>,
     type_text: Option<String>,
+    fast_boot: bool,
+    fast_tape: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -88,14 +91,18 @@ fn parse_args() -> Result<Args, String> {
         rom: std::env::var("RUSTORIC_ROM").unwrap_or_else(|_| "roms/basic11b.rom".into()),
         tap: None,
         type_text: None,
+        fast_boot: false,
+        fast_tape: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--rom" => args.rom = it.next().ok_or("--rom needs a file")?,
             "--type" => args.type_text = Some(it.next().ok_or("--type needs text")?.replace("\\n", "\n")),
+            "--fast-boot" => args.fast_boot = true,
+            "--fast-tape" => args.fast_tape = true,
             "-h" | "--help" => {
-                println!("usage: rustoric [--rom FILE] [--type TEXT] [FILE.tap]");
+                println!("usage: rustoric [--rom FILE] [--type TEXT] [--fast-boot] [--fast-tape] [FILE.tap]");
                 std::process::exit(0);
             }
             _ if a.starts_with('-') => return Err(format!("unknown option {a}")),
@@ -119,7 +126,6 @@ fn insert_tap(oric: &mut Oric, path: &str) -> Result<(), String> {
         );
     }
     oric.insert_tape(tape);
-    oric.type_text("CLOAD\"\"\n");
     Ok(())
 }
 
@@ -129,17 +135,18 @@ fn main() -> Result<(), String> {
     let mut oric = Oric::new(rom)?;
     oric.bus.ay.set_sample_rate(SAMPLE_RATE as u32);
 
-    // Let the ROM reach "Ready" before typing (keys pressed earlier are lost).
-    if !oric.run_until_ready(500) {
-        eprintln!("warning: BASIC prompt not seen, typing anyway");
-    }
-    oric.bus.ay.take_samples();
+    // Text to type once BASIC is ready (keys pressed earlier are lost).
+    // The boot runs in real time in the window, like on the machine.
+    let mut pending = String::new();
     if let Some(t) = &args.type_text {
-        oric.type_text(t);
+        pending.push_str(t);
     }
     if let Some(path) = &args.tap {
         insert_tap(&mut oric, path)?;
+        pending.push_str("CLOAD\"\"\n");
     }
+    let mut booted = false;
+    let mut ready_frames = 0;
 
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
@@ -180,8 +187,9 @@ fn main() -> Result<(), String> {
             match event {
                 Event::Quit { .. } => break 'main,
                 Event::DropFile { filename, .. } => {
-                    if let Err(e) = insert_tap(&mut oric, &filename) {
-                        eprintln!("{e}");
+                    match insert_tap(&mut oric, &filename) {
+                        Ok(()) => pending.push_str("CLOAD\"\"\n"),
+                        Err(e) => eprintln!("{e}"),
                     }
                 }
                 Event::KeyDown {
@@ -191,7 +199,11 @@ fn main() -> Result<(), String> {
                     ..
                 } => match sc {
                     Scancode::F1 => oric.nmi_button(),
-                    Scancode::F2 => oric.hard_reset(),
+                    Scancode::F2 => {
+                        oric.hard_reset();
+                        booted = false;
+                        ready_frames = 0;
+                    }
                     Scancode::F3 => {
                         if let Some(t) = &mut oric.bus.tape {
                             t.rewind();
@@ -239,8 +251,21 @@ fn main() -> Result<(), String> {
             }
         }
 
+        // Boot detection: "Ready" on screen for 10 frames.
+        if !booted {
+            if oric.screen_text().iter().any(|l| l.trim() == "Ready") {
+                ready_frames += 1;
+                booted = ready_frames >= 10;
+            } else {
+                ready_frames = 0;
+            }
+        }
+        if booted && !pending.is_empty() {
+            oric.type_text(&std::mem::take(&mut pending));
+        }
+
         let tape_running = oric.bus.motor_on() && oric.bus.tape.as_ref().is_some_and(|t| !t.at_end());
-        let turbo = turbo_key || tape_running;
+        let turbo = turbo_key || (args.fast_tape && tape_running) || (args.fast_boot && !booted && oric.bus.ula.frames < 500);
         let frames = if turbo { TURBO_FRAMES } else { 1 };
         for _ in 0..frames {
             oric.run_frame();
