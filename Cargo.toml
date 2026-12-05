@@ -1,0 +1,25 @@
+[package]
+name = "rustoric"
+version = "0.1.0"
+edition = "2024"
+description = "Émulateur Oric Atmos cycle-exact en Rust, basé sur Rust6502"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+# Cœur 6502 cycle-exact (100 % SingleStepTests, Klaus Dormann).
+rust6502 = { git = "https://github.com/Mileyne/Rust6502" }
+# Optionnelle : uniquement pour le binaire SDL2 (feature `frontend`, active
+# par défaut). La bibliothèque et ses tests n'en dépendent pas.
+sdl2 = { version = "0.38", optional = true }
+
+[features]
+default = ["frontend"]
+frontend = ["dep:sdl2"]
+
+[[bin]]
+name = "rustoric"
+path = "src/main.rs"
+required-features = ["frontend"]
+
+[profile.test]
+opt-level = 3

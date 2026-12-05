@@ -1,0 +1,5 @@
+/target
+/roms/*.rom
+/tapes
+.DS_Store
+.claude/

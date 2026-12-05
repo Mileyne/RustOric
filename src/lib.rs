@@ -1,0 +1,20 @@
+//! # RustOric
+//!
+//! Cycle-exact Oric Atmos emulator built on the
+//! [Rust6502](https://github.com/Mileyne/Rust6502) core: VIA 6522, AY-3-8912
+//! sound, ULA video (text, hires, serial attributes), keyboard matrix and
+//! cassette (.tap images played as a real signal on CB1).
+
+pub mod ay;
+pub mod keyboard;
+pub mod oric;
+pub mod tape;
+pub mod ula;
+pub mod via;
+
+pub use keyboard::Key;
+pub use oric::{Oric, OricBus};
+pub use tape::{Recorder, Tape, TapProgram};
+
+/// CPU clock (Hz).
+pub const CPU_CLOCK: u32 = 1_000_000;
