@@ -172,6 +172,23 @@ impl Disk {
             .find(|&p| p + 1 < t.len() && t[p - 3..p] == [0xA1; 3] && matches!(t[p], 0xF8..=0xFB))
     }
 
+    /// The boot sector (track 0, sector 1) is written for a Jasmin: its
+    /// code addresses the Jasmin registers (03F4h-03FFh) clearly more than
+    /// the Microdisc ones (0310h-0318h). Disks for both interfaces exist
+    /// (Pinforic): they count as Microdisc disks.
+    pub fn boots_on_jasmin(&self) -> bool {
+        let Some(boot) = self.read_sector(0, 0, 1) else {
+            return false;
+        };
+        let refs = |low: std::ops::RangeInclusive<u8>| {
+            boot.windows(2)
+                .filter(|w| w[1] == 0x03 && low.contains(&w[0]))
+                .count()
+        };
+        let jasmin = refs(0xF4..=0xFF);
+        jasmin >= 8 && jasmin > refs(0x10..=0x18)
+    }
+
     /// Reads a sector by its ID (convenience for tests and tools).
     pub fn read_sector(&self, side: usize, track: usize, sector: u8) -> Option<Vec<u8>> {
         let id = self

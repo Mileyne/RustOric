@@ -71,6 +71,17 @@ impl Microdisc {
         self.romdis() && self.control & control::EPROM_OFF == 0
     }
 
+    /// What answers at C000h-FFFFh: `None` = the BASIC ROM.
+    pub fn upper(&self, addr: u16, ram: &[u8]) -> Option<u8> {
+        if !self.romdis() {
+            None
+        } else if addr >= 0xE000 && self.eprom_visible() {
+            Some(self.eprom[(addr - 0xE000) as usize])
+        } else {
+            Some(ram[addr as usize])
+        }
+    }
+
     /// Interrupt to the CPU.
     pub fn irq(&self) -> bool {
         self.fdc.intrq && self.control & control::INT_ENABLE != 0

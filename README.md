@@ -30,13 +30,19 @@ Rust6502.
   time. Disk images in the `MFM_DISK` format (raw tracks), read and written,
   formatting included (Write Track). Boots Sedoric, Oric DOS and the
   Microdisc games and demos.
+- **Jasmin** (disk interface): same WD1793, 2 KB boot ROM, BOOT button,
+  overlay RAM, DRQ on the IRQ line. Boots FT-DOS 3.2 (`!CAT 0`, `!SAVE`,
+  `!LOAD`) and its games, and Pinforic.
 
 ## ROM
 
 The Atmos ROM (`basic11b.rom`, BASIC 1.1, 16 KB) is not distributed: put it
 in `roms/`, or pass `--rom FILE` (or set `RUSTORIC_ROM`). Disks also need
 the Microdisc EPROM (`microdis.rom`, 8 KB) in `roms/` (or `--disk-rom FILE`,
-`RUSTORIC_DISK_ROM`).
+`RUSTORIC_DISK_ROM`), and for Jasmin disks the Jasmin boot ROM
+(`jasmin.rom`, 2 KB; or `--jasmin-rom FILE`, `RUSTORIC_JASMIN_ROM`). The
+TOSEC tape collection carries it as "Jasmin BIOS.tap": that file is the
+2 KB ROM dump, not a tape.
 
 ## Usage
 
@@ -46,19 +52,32 @@ cargo run --release -- --type 'PRINT 1+1\n'
 cargo run --release -- --fast-boot --fast-tape game.tap
 cargo run --release -- sedoric3.dsk      # fits the Microdisc, boots drive A
 cargo run --release -- sedoric3.dsk game.dsk   # second disk in drive B
+cargo run --release -- ftdos.dsk         # FT-DOS disk: fits the Jasmin
 ```
 
 **Disks**: a disk on the command line or dropped on the window fits the
-Microdisc and boots it; once it is fitted, dropping a disk swaps the one in
-drive A (drive B with Shift held) without resetting. Most "[Sedoric]" disks
-of the collections are *slave* disks, which hold no DOS (Sedoric shows
-"DOS is altered" if booted from one, as on a real machine): boot a master
-disk such as Sedoric 3 first, then swap. Under Sedoric, a `.COM` program runs
-by typing its name (`PACMAN`); drive B is named in the command (`DIR B:`,
-`B-PACMAN`, `LOAD "B-GAME"`); a plain `DIR` lists drive A. Modified disks are written back to
-their `.dsk` file when replaced and on exit; disks read from a `.zip` are
-not (changes are lost, a message says so). Disk images often carry dummy
-CRCs: they are not checked (`Wd1793::check_crc` enables strict checking).
+disk interface it is made for and boots it: the Jasmin if its boot sector
+drives the Jasmin registers, else the Microdisc (`--jasmin` / `--microdisc`
+force one). Once fitted, dropping a disk swaps the one in drive A (drive B
+with Shift held) without resetting, unless it is made for the other
+interface, which is then fitted instead (power cycle, the other disks stay
+in their drives). Modified disks are written back to their `.dsk` file when
+replaced and on exit; disks read from a `.zip` are not (changes are lost, a
+message says so). Disk images often carry dummy CRCs: they are not checked
+(`Wd1793::check_crc` enables strict checking).
+
+**Sedoric** (Microdisc): most "[Sedoric]" disks of the collections are
+*slave* disks, which hold no DOS (Sedoric shows "DOS is altered" if booted
+from one, as on a real machine): boot a master disk such as Sedoric 3
+first, then swap. A `.COM` program runs by typing its name (`PACMAN`);
+drive B is named in the command (`DIR B:`, `B-PACMAN`, `LOAD "B-GAME"`); a
+plain `DIR` lists drive A.
+
+**FT-DOS** (Jasmin): as on the real machine, the Oric starts in BASIC and
+the Jasmin's BOOT button (pressed automatically once BASIC is ready, or
+Shift+F1) loads the DOS: about 2.5 s of drive wait, then FT-DOS shows its
+banner for 6 s. Its commands start with `!`: `!CAT 0` (catalogue of drive
+0), `!LOAD "GOOG"`, `!SAVE "PROG"`.
 
 Everything runs in real time by default (boot ~2.5 s, an 8 KB tape about a
 minute). `--fast-boot` runs flat out until the BASIC prompt, `--fast-tape`
@@ -73,7 +92,8 @@ Requires SDL2 (`brew install sdl2`). The library builds without it:
 | digits and symbols | by the character typed, whatever the layout (`:` on AZERTY gives the Oric's SHIFT+`;`) |
 | Alt | FUNCT |
 | F1 | reset button (NMI, warm start) |
-| F2 | power cycle |
+| Shift+F1 | Jasmin BOOT button |
+| F2 | power cycle (and Jasmin boot) |
 | F3 | rewind tape |
 | F4 | start / stop recording (CSAVE → `recording-*.tap`) |
 | F5 / F6 | save / load state |
@@ -112,13 +132,16 @@ Unit tests for each chip, and whole-machine tests with the ROM: boot to
 original, loading a game (`tapes/mushroom.tap`) up to its title screen;
 with the Microdisc EPROM and disks in `disks/` (`sedoric3.dsk`,
 `pacman.dsk`): Sedoric boot, `DIR`, `SAVE` / `LOAD` / `RUN`, slave disk
-after a master, save state in the middle of a disk access. The WD1793 has
+after a master, save state in the middle of a disk access; with the Jasmin
+ROM (`ftdos.dsk`, `goog.dsk`, `sorcerer.dsk`): no disk → "BOOTING FAILED",
+FT-DOS boot, `!CAT 0`, `!SAVE` / `!LOAD` / `RUN`, Goog, Pinforic, boot
+sector detection, save state during the FT-DOS load. The WD1793 has
 its own tests (format, multi-sector write, lost data, seek/verify, CRC).
 None of these files are version-controlled; missing ones are skipped.
 
 `examples/disk_survey.rs` boots every disk of a folder of zips and reports
-the screen (on the TOSEC collection: 216 of 221 images load, the others are
-in other formats).
+the screen, on a Jasmin or a Microdisc as detected (on the TOSEC
+collection: 216 of 221 images load, the others are in other formats).
 
 ## License
 

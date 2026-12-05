@@ -66,7 +66,7 @@ fn snapshot_with_microdisc_mid_disk_access() {
     a.insert_disk(0, rustoric::Disk::from_mfm(&dsk).unwrap())
         .unwrap();
     // Stop in the middle of the boot, while Sedoric is being loaded.
-    while !a.bus.microdisc.as_ref().unwrap().fdc.drq {
+    while !a.bus.disk_interface.as_ref().unwrap().fdc().drq {
         a.step();
     }
     for _ in 0..50 {
@@ -80,6 +80,49 @@ fn snapshot_with_microdisc_mid_disk_access() {
 
     let mut b = Oric::new(rom).unwrap();
     b.attach_microdisc(eprom).unwrap();
+    b.restore(serde_json::from_str(&json).unwrap()).unwrap();
+    for _ in 0..300_000 {
+        a.step();
+        b.step();
+        assert_eq!(a.cpu, b.cpu);
+    }
+    assert_eq!(a.bus.ram[..], b.bus.ram[..]);
+    assert_eq!(a.disk(0), b.disk(0));
+}
+
+#[test]
+fn snapshot_with_jasmin_mid_disk_access() {
+    let dir = env!("CARGO_MANIFEST_DIR");
+    let (Ok(rom), Ok(jrom), Ok(mrom), Ok(dsk)) = (
+        std::fs::read(format!("{dir}/roms/basic11b.rom")),
+        std::fs::read(format!("{dir}/roms/jasmin.rom")),
+        std::fs::read(format!("{dir}/roms/microdis.rom")),
+        std::fs::read(format!("{dir}/disks/ftdos.dsk")),
+    ) else {
+        return;
+    };
+    let mut a = Oric::new(rom.clone()).unwrap();
+    a.attach_jasmin(jrom.clone()).unwrap();
+    a.insert_disk(0, rustoric::Disk::from_mfm(&dsk).unwrap())
+        .unwrap();
+    assert!(a.run_until_ready(500));
+    a.jasmin_boot();
+    // Stop while FT-DOS is being loaded (DRQ drives the IRQ line).
+    while !a.bus.disk_interface.as_ref().unwrap().fdc().drq {
+        a.step();
+    }
+    for _ in 0..30 {
+        a.run_frame();
+    }
+    let json = serde_json::to_string(&a.snapshot()).unwrap();
+
+    // With a Microdisc instead, the state is refused.
+    let mut other = Oric::new(rom.clone()).unwrap();
+    other.attach_microdisc(mrom).unwrap();
+    assert!(other.restore(serde_json::from_str(&json).unwrap()).is_err());
+
+    let mut b = Oric::new(rom).unwrap();
+    b.attach_jasmin(jrom).unwrap();
     b.restore(serde_json::from_str(&json).unwrap()).unwrap();
     for _ in 0..300_000 {
         a.step();

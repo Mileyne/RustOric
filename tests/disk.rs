@@ -126,11 +126,11 @@ fn directory_of_drive_b() {
     let Some(slave) = file("disks/pacman.dsk") else {
         return;
     };
-    oric.insert_disk(1, Disk::from_mfm(&slave).unwrap()).unwrap();
+    oric.insert_disk(1, Disk::from_mfm(&slave).unwrap())
+        .unwrap();
     boot_to_basic(&mut oric);
     type_and_wait(&mut oric, "DIR B:\n", 200);
     dump(&oric);
     assert!(screen_has(&oric, "Drive B"));
     assert!(screen_has(&oric, "PACMAN   .COM"));
 }
-

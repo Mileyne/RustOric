@@ -18,6 +18,8 @@ use rust6502::{Bus, Cpu};
 
 use crate::ay::{Ay, BusMode};
 use crate::disk::Disk;
+use crate::interface::DiskInterface;
+use crate::jasmin::Jasmin;
 use crate::keyboard::{Key, Keyboard, keys_for_char};
 use crate::microdisc::Microdisc;
 use crate::tape::{Recorder, Tape};
@@ -36,7 +38,7 @@ pub struct OricBus {
     pub keyboard: Keyboard,
     pub tape: Option<Tape>,
     /// Disk interface, if fitted.
-    pub microdisc: Option<Microdisc>,
+    pub disk_interface: Option<DiskInterface>,
     /// When set, the signal written on PB7 while the motor runs is decoded.
     pub recorder: Option<Recorder>,
     /// Cycles since power-on.
@@ -83,26 +85,27 @@ impl OricBus {
         }
     }
 
-    /// What answers at C000h-FFFFh: the BASIC ROM, or with a Microdisc
-    /// asserting /ROMDIS, its EPROM (E000h-FFFFh) or the overlay RAM.
+    /// What answers at C000h-FFFFh: the BASIC ROM, or with a disk
+    /// interface asserting /ROMDIS, its boot ROM or the overlay RAM.
     fn upper(&self, addr: u16) -> u8 {
-        match &self.microdisc {
-            Some(md) if md.romdis() => {
-                if addr >= 0xE000 && md.eprom_visible() {
-                    md.eprom[(addr - 0xE000) as usize]
-                } else {
-                    self.ram[addr as usize]
-                }
-            }
-            _ => self.rom[(addr - 0xC000) as usize],
-        }
+        self.disk_interface
+            .as_ref()
+            .and_then(|d| d.upper(addr, &self.ram[..]))
+            .unwrap_or_else(|| self.rom[(addr - 0xC000) as usize])
+    }
+
+    /// The disk interface answers at `addr`.
+    fn disk_io(&self, addr: u16) -> bool {
+        self.disk_interface
+            .as_ref()
+            .is_some_and(|d| d.decodes(addr))
     }
 
     /// Reads memory without side effects (debugger, tests).
     pub fn peek(&self, addr: u16) -> u8 {
         match addr {
-            0x0310..=0x031F if self.microdisc.is_some() => {
-                self.microdisc.as_ref().unwrap().peek(addr)
+            0x0300..=0x03FF if self.disk_io(addr) => {
+                self.disk_interface.as_ref().unwrap().peek(addr)
             }
             0xC000..=0xFFFF => self.upper(addr),
             _ => self.ram[addr as usize],
@@ -114,8 +117,8 @@ impl OricBus {
         self.via.tick(true);
         self.ula.tick(&self.ram[..]);
         self.ay.tick();
-        if let Some(md) = &mut self.microdisc {
-            md.fdc.tick();
+        if let Some(d) = &mut self.disk_interface {
+            d.fdc_mut().tick();
         }
         if self.motor_on() {
             if let Some(tape) = &mut self.tape {
@@ -134,8 +137,8 @@ impl OricBus {
 impl Bus for OricBus {
     fn read(&mut self, addr: u16) -> u8 {
         let v = match addr {
-            0x0310..=0x031F if self.microdisc.is_some() => {
-                self.microdisc.as_mut().unwrap().read(addr)
+            0x0300..=0x03FF if self.disk_io(addr) => {
+                self.disk_interface.as_mut().unwrap().read(addr)
             }
             0x0300..=0x03FF => self.via_read(addr as u8 & 0x0F),
             0xC000..=0xFFFF => self.upper(addr),
@@ -147,8 +150,8 @@ impl Bus for OricBus {
 
     fn write(&mut self, addr: u16, value: u8) {
         match addr {
-            0x0310..=0x031F if self.microdisc.is_some() => {
-                self.microdisc.as_mut().unwrap().write(addr, value)
+            0x0300..=0x03FF if self.disk_io(addr) => {
+                self.disk_interface.as_mut().unwrap().write(addr, value)
             }
             0x0300..=0x03FF => self.via_write(addr as u8 & 0x0F, value),
             _ => self.ram[addr as usize] = value,
@@ -157,7 +160,7 @@ impl Bus for OricBus {
     }
 
     fn irq_line(&mut self) -> bool {
-        self.via.irq() || self.microdisc.as_ref().is_some_and(|md| md.irq())
+        self.via.irq() || self.disk_interface.as_ref().is_some_and(|d| d.irq())
     }
 
     fn nmi_line(&mut self) -> bool {
@@ -198,7 +201,7 @@ impl Oric {
                 ula: Ula::new(),
                 keyboard: Keyboard::default(),
                 tape: None,
-                microdisc: None,
+                disk_interface: None,
                 recorder: None,
                 cycles: 0,
                 nmi_hold: 0,
@@ -225,8 +228,8 @@ impl Oric {
         self.bus.via = Via::new();
         self.bus.ay.reset();
         self.bus.keyboard.release_all();
-        if let Some(md) = &mut self.bus.microdisc {
-            md.reset();
+        if let Some(d) = &mut self.bus.disk_interface {
+            d.reset();
         }
         self.cpu.reset(&mut self.bus);
     }
@@ -234,15 +237,43 @@ impl Oric {
     /// Fits a Microdisc interface with its 8 KB EPROM (drives empty) and
     /// powers the machine up again, so that it boots from the EPROM.
     pub fn attach_microdisc(&mut self, eprom: Vec<u8>) -> Result<(), String> {
-        self.bus.microdisc = Some(Microdisc::new(eprom)?);
-        self.hard_reset();
+        self.attach(DiskInterface::Microdisc(Microdisc::new(eprom)?));
         Ok(())
     }
 
-    /// Inserts a disk in a Microdisc drive (0-3).
+    /// Fits a Jasmin interface with its 2 KB boot ROM (drives empty) and
+    /// powers the machine up again, into BASIC: boot with [`Oric::jasmin_boot`].
+    pub fn attach_jasmin(&mut self, rom: Vec<u8>) -> Result<(), String> {
+        self.attach(DiskInterface::Jasmin(Jasmin::new(rom)?));
+        Ok(())
+    }
+
+    fn attach(&mut self, interface: DiskInterface) {
+        self.bus.disk_interface = Some(interface);
+        self.hard_reset();
+    }
+
+    /// The Jasmin BOOT button: system reset with the boot ROM switched in
+    /// (RAM kept). Returns false without a Jasmin.
+    pub fn jasmin_boot(&mut self) -> bool {
+        let Some(DiskInterface::Jasmin(j)) = &mut self.bus.disk_interface else {
+            return false;
+        };
+        j.boot_button();
+        self.bus.via = Via::new();
+        self.bus.ay.reset();
+        self.cpu.reset(&mut self.bus);
+        true
+    }
+
+    /// Inserts a disk in a drive (0-3) of the disk interface.
     pub fn insert_disk(&mut self, drive: usize, disk: Disk) -> Result<(), String> {
-        let md = self.bus.microdisc.as_mut().ok_or("no Microdisc fitted")?;
-        md.fdc
+        let d = self
+            .bus
+            .disk_interface
+            .as_mut()
+            .ok_or("no disk interface fitted")?;
+        d.fdc_mut()
             .drives
             .get_mut(drive)
             .ok_or("drive must be 0-3")?
@@ -253,9 +284,9 @@ impl Oric {
     /// The disk in a drive.
     pub fn disk(&self, drive: usize) -> Option<&Disk> {
         self.bus
-            .microdisc
+            .disk_interface
             .as_ref()?
-            .fdc
+            .fdc()
             .drives
             .get(drive)?
             .disk
@@ -428,9 +459,11 @@ pub struct Snapshot {
     pub ay: Ay,
     pub ula: Ula,
     pub tape: Option<Tape>,
-    /// Disk interface with its drives and disks (the EPROM is not saved).
+    /// Disk interface with its drives and disks (its ROM is not saved).
     #[serde(default)]
     pub microdisc: Option<Microdisc>,
+    #[serde(default)]
+    pub jasmin: Option<Jasmin>,
     pub cycles: u64,
     pub nmi_hold: u32,
 }
@@ -447,7 +480,14 @@ impl Oric {
             ay: b.ay.clone(),
             ula: b.ula.clone(),
             tape: b.tape.clone(),
-            microdisc: b.microdisc.clone(),
+            microdisc: match &b.disk_interface {
+                Some(DiskInterface::Microdisc(m)) => Some(m.clone()),
+                _ => None,
+            },
+            jasmin: match &b.disk_interface {
+                Some(DiskInterface::Jasmin(j)) => Some(j.clone()),
+                _ => None,
+            },
             cycles: b.cycles,
             nmi_hold: b.nmi_hold,
         }
@@ -459,13 +499,27 @@ impl Oric {
         if s.rom_hash != rom_hash(&self.bus.rom) {
             return Err("state saved with another ROM".into());
         }
-        let microdisc = match (s.microdisc, &self.bus.microdisc) {
+        let saved = match (s.microdisc, s.jasmin) {
+            (Some(m), _) => Some(DiskInterface::Microdisc(m)),
+            (None, Some(j)) => Some(DiskInterface::Jasmin(j)),
+            (None, None) => None,
+        };
+        let disk_interface = match (saved, &self.bus.disk_interface) {
             (None, _) => None,
-            (Some(mut md), Some(current)) => {
-                md.eprom = current.eprom.clone();
-                Some(md)
+            (Some(mut saved), Some(current)) if saved.name() == current.name() => {
+                let rom = current.rom().to_vec();
+                match &mut saved {
+                    DiskInterface::Microdisc(m) => m.eprom = rom,
+                    DiskInterface::Jasmin(j) => j.rom = rom,
+                }
+                Some(saved)
             }
-            (Some(_), None) => return Err("state saved with a Microdisc, none fitted".into()),
+            (Some(saved), _) => {
+                return Err(format!(
+                    "state saved with a {} interface, not fitted",
+                    saved.name()
+                ));
+            }
         };
         let ram: Box<[u8; 0x10000]> = s
             .ram
@@ -480,7 +534,7 @@ impl Oric {
         b.ay.set_sample_rate(rate);
         b.ula = s.ula;
         b.tape = s.tape;
-        b.microdisc = microdisc;
+        b.disk_interface = disk_interface;
         b.cycles = s.cycles;
         b.nmi_hold = s.nmi_hold;
         b.keyboard.release_all();

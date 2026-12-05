@@ -1,23 +1,29 @@
 //! SDL2 frontend.
 //!
 //! ```text
-//! rustoric [--rom FILE] [--disk-rom FILE] [--type TEXT] [--fast-boot]
+//! rustoric [--rom FILE] [--disk-rom FILE] [--jasmin-rom FILE]
+//!          [--microdisc|--jasmin] [--type TEXT] [--fast-boot]
 //!          [--fast-tape] [FILE.tap|FILE.dsk|FILE.zip]...
 //! ```
 //!
 //! A tape (.tap, or a .zip holding one) given on the command line or
 //! dropped on the window is inserted and `CLOAD""` is typed automatically
 //! once BASIC is ready. A disk (.dsk in MFM_DISK format, or a .zip holding
-//! one) fits a Microdisc interface (EPROM `roms/microdis.rom`) and boots
-//! from drive A; a second disk on the command line goes into drive B.
-//! Dropping a disk on a running Microdisc swaps the disk in drive A (drive
-//! B with Shift held) without resetting. Modified disks are written back to
+//! one) fits the interface it is made for — a Jasmin (ROM `roms/jasmin.rom`)
+//! if its boot sector drives the Jasmin, else a Microdisc (EPROM
+//! `roms/microdis.rom`) — and boots from drive A; a second disk on the
+//! command line goes into drive B. The Jasmin boots from BASIC: its BOOT
+//! button is pressed once BASIC is ready. Dropping a disk swaps the disk in
+//! drive A (drive B with Shift held) without resetting, or fits the other
+//! interface if the disk is made for it. Modified disks are written back to
 //! their .dsk file when replaced or on exit (not when they came from a
 //! .zip). Everything runs in real time by default; `--fast-boot` runs flat
 //! out until the BASIC prompt, `--fast-tape` while the tape motor is on.
 //!
-//! Keys: letters follow the host layout, the other keys their position on a
-//! QWERTY keyboard. Alt = FUNCT. F1 = reset button (NMI), F2 = power cycle,
+//! Keys: letters follow the host layout, special keys their position,
+//! digits and symbols the character typed (see `frontend::input`).
+//! Alt = FUNCT.
+//! F1 = reset button (NMI), Shift+F1 = Jasmin BOOT, F2 = power cycle,
 //! F3 = rewind tape, F4 = start/stop recording CSAVE output to a .tap,
 //! F5 = save state, F6 = load state, F10 = debug panel, F12 = quit, hold
 //! Tab = turbo. Esc is the Oric's ESC key.
@@ -31,7 +37,7 @@ mod frontend;
 use std::time::{Duration, Instant};
 
 use rustoric::ula::{HEIGHT, WIDTH};
-use rustoric::{Disk, Key, Oric, Recorder, Tape};
+use rustoric::{Disk, DiskInterface, Key, Oric, Recorder, Tape};
 use sdl2::audio::{AudioQueue, AudioSpecDesired};
 use sdl2::event::{Event, WindowEvent};
 use sdl2::keyboard::{Keycode, Mod, Scancode};
@@ -48,6 +54,9 @@ const SCALE: u32 = 3;
 const SAMPLE_RATE: i32 = 44_100;
 const FRAME: Duration = Duration::from_millis(20);
 const TURBO_FRAMES: u32 = 25;
+/// After the Jasmin BOOT button, "Ready" stays on screen while the boot ROM
+/// waits for the drive (~2.5 s): ignore it for that long.
+const JASMIN_BOOT_GUARD: i32 = -150;
 
 /// Physical mapping of letters and special keys; None for digits and
 /// symbols, which are typed by their character (see `frontend::input`).
@@ -80,9 +89,36 @@ fn oric_key(scancode: Scancode, keycode: Option<Keycode>) -> Option<Key> {
     })
 }
 
+/// Disk interface to fit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Board {
+    Microdisc,
+    Jasmin,
+}
+
+impl Board {
+    fn of(d: &DiskInterface) -> Board {
+        match d {
+            DiskInterface::Microdisc(_) => Board::Microdisc,
+            DiskInterface::Jasmin(_) => Board::Jasmin,
+        }
+    }
+
+    fn for_disk(disk: &Disk) -> Board {
+        if disk.boots_on_jasmin() {
+            Board::Jasmin
+        } else {
+            Board::Microdisc
+        }
+    }
+}
+
 struct Args {
     rom: String,
     disk_rom: String,
+    jasmin_rom: String,
+    /// Interface forced by --microdisc / --jasmin (else chosen per disk).
+    board: Option<Board>,
     files: Vec<String>,
     type_text: Option<String>,
     fast_boot: bool,
@@ -93,6 +129,9 @@ fn parse_args() -> Result<Args, String> {
     let mut args = Args {
         rom: std::env::var("RUSTORIC_ROM").unwrap_or_else(|_| "roms/basic11b.rom".into()),
         disk_rom: std::env::var("RUSTORIC_DISK_ROM").unwrap_or_else(|_| "roms/microdis.rom".into()),
+        jasmin_rom: std::env::var("RUSTORIC_JASMIN_ROM")
+            .unwrap_or_else(|_| "roms/jasmin.rom".into()),
+        board: None,
         files: Vec::new(),
         type_text: None,
         fast_boot: false,
@@ -103,6 +142,9 @@ fn parse_args() -> Result<Args, String> {
         match a.as_str() {
             "--rom" => args.rom = it.next().ok_or("--rom needs a file")?,
             "--disk-rom" => args.disk_rom = it.next().ok_or("--disk-rom needs a file")?,
+            "--jasmin-rom" => args.jasmin_rom = it.next().ok_or("--jasmin-rom needs a file")?,
+            "--microdisc" => args.board = Some(Board::Microdisc),
+            "--jasmin" => args.board = Some(Board::Jasmin),
             "--type" => {
                 args.type_text = Some(it.next().ok_or("--type needs text")?.replace("\\n", "\n"))
             }
@@ -110,7 +152,7 @@ fn parse_args() -> Result<Args, String> {
             "--fast-tape" => args.fast_tape = true,
             "-h" | "--help" => {
                 println!(
-                    "usage: rustoric [--rom FILE] [--disk-rom FILE] [--type TEXT] [--fast-boot] [--fast-tape] [FILE.tap|FILE.dsk|FILE.zip]..."
+                    "usage: rustoric [--rom FILE] [--disk-rom FILE] [--jasmin-rom FILE] [--microdisc|--jasmin] [--type TEXT] [--fast-boot] [--fast-tape] [FILE.tap|FILE.dsk|FILE.zip]..."
                 );
                 std::process::exit(0);
             }
@@ -157,10 +199,10 @@ type DiskPaths = [Option<String>; 4];
 
 /// Writes a modified disk back to its .dsk file (atomically).
 fn flush_disk(oric: &mut Oric, drive: usize, paths: &DiskPaths) {
-    let Some(md) = &mut oric.bus.microdisc else {
+    let Some(board) = &mut oric.bus.disk_interface else {
         return;
     };
-    let Some(disk) = &mut md.fdc.drives[drive].disk else {
+    let Some(disk) = &mut board.fdc_mut().drives[drive].disk else {
         return;
     };
     if !disk.dirty {
@@ -186,19 +228,46 @@ fn flush_disk(oric: &mut Oric, drive: usize, paths: &DiskPaths) {
 
 enum Inserted {
     Tape,
-    /// A disk; `booting` when the Microdisc was just fitted (power cycle).
+    /// A disk; `fitted` when a disk interface was just fitted (power
+    /// cycle).
     Disk {
-        booting: bool,
+        fitted: Option<Board>,
     },
 }
 
-/// Inserts a tape, or a disk in `drive` (fitting the Microdisc first if
-/// needed).
+/// Fits a disk interface, keeping the disks already in the drives.
+fn fit_board(oric: &mut Oric, board: Board, args: &Args) -> Result<(), String> {
+    let drives = oric
+        .bus
+        .disk_interface
+        .as_mut()
+        .map(|d| std::mem::take(&mut d.fdc_mut().drives));
+    match board {
+        Board::Microdisc => {
+            let rom = std::fs::read(&args.disk_rom)
+                .map_err(|e| format!("Microdisc EPROM {}: {e}", args.disk_rom))?;
+            oric.attach_microdisc(rom)?;
+        }
+        Board::Jasmin => {
+            let rom = std::fs::read(&args.jasmin_rom)
+                .map_err(|e| format!("Jasmin ROM {}: {e}", args.jasmin_rom))?;
+            oric.attach_jasmin(rom)?;
+        }
+    }
+    if let (Some(drives), Some(d)) = (drives, &mut oric.bus.disk_interface) {
+        d.fdc_mut().drives = drives;
+    }
+    Ok(())
+}
+
+/// Inserts a tape, or a disk in `drive`. The first disk fits the interface
+/// it is made for (unless forced by an option); a disk for the other
+/// interface put in drive A swaps the interface (power cycle).
 fn insert_media(
     oric: &mut Oric,
     path: &str,
     drive: usize,
-    disk_rom: &str,
+    args: &Args,
     paths: &mut DiskPaths,
 ) -> Result<Inserted, String> {
     let media = frontend::files::read_media(path)?;
@@ -209,24 +278,28 @@ fn insert_media(
         }
         frontend::files::Kind::Disk => {
             let disk = Disk::from_mfm(&media.data).map_err(|e| format!("{}: {e}", media.source))?;
-            let booting = oric.bus.microdisc.is_none();
-            if booting {
-                let eprom = std::fs::read(disk_rom)
-                    .map_err(|e| format!("Microdisc EPROM {disk_rom}: {e}"))?;
-                oric.attach_microdisc(eprom)?;
-            } else {
-                flush_disk(oric, drive, paths);
+            let wanted = args.board.unwrap_or_else(|| Board::for_disk(&disk));
+            let current = oric.bus.disk_interface.as_ref().map(Board::of);
+            let fitted = match current {
+                None => Some(wanted),
+                Some(c) if drive == 0 && c != wanted => Some(wanted),
+                Some(_) => None,
+            };
+            flush_disk(oric, drive, paths);
+            if let Some(board) = fitted {
+                fit_board(oric, board, args)?;
             }
             println!(
-                "{}: disk in drive {}, {} side(s), {} tracks",
+                "{}: disk in drive {} ({}), {} side(s), {} tracks",
                 media.source,
                 ["A", "B", "C", "D"][drive],
+                oric.bus.disk_interface.as_ref().map_or("", |d| d.name()),
                 disk.sides,
                 disk.tracks
             );
             oric.insert_disk(drive, disk)?;
             paths[drive] = media.writable.then(|| path.to_string());
-            Ok(Inserted::Disk { booting })
+            Ok(Inserted::Disk { fitted })
         }
     }
 }
@@ -283,10 +356,16 @@ fn main() -> Result<(), String> {
     let mut save_key = "basic".to_string();
     let mut disk_paths: DiskPaths = Default::default();
     let mut next_drive = 0;
+    // The Jasmin boots from BASIC: its BOOT button is pressed once BASIC
+    // is ready.
+    let mut jasmin_boot = false;
     for path in &args.files {
-        match insert_media(&mut oric, path, next_drive, &args.disk_rom, &mut disk_paths)? {
+        match insert_media(&mut oric, path, next_drive, &args, &mut disk_paths)? {
             Inserted::Tape => pending.push_str("CLOAD\"\"\n"),
-            Inserted::Disk { .. } => next_drive = (next_drive + 1).min(3),
+            Inserted::Disk { fitted } => {
+                next_drive = (next_drive + 1).min(3);
+                jasmin_boot |= fitted == Some(Board::Jasmin);
+            }
         }
         save_key = media_key(path);
     }
@@ -342,8 +421,7 @@ fn main() -> Result<(), String> {
                 Event::DropFile { filename, .. } => {
                     let shift = shift_held(&sdl);
                     let drive = if shift { 1 } else { 0 };
-                    match insert_media(&mut oric, &filename, drive, &args.disk_rom, &mut disk_paths)
-                    {
+                    match insert_media(&mut oric, &filename, drive, &args, &mut disk_paths) {
                         Ok(inserted) => {
                             save_key = media_key(&filename);
                             let msg = match inserted {
@@ -351,13 +429,23 @@ fn main() -> Result<(), String> {
                                     pending.push_str("CLOAD\"\"\n");
                                     "Cassette insérée".to_string()
                                 }
-                                Inserted::Disk { booting } => {
-                                    if booting {
+                                Inserted::Disk { fitted } => {
+                                    if fitted.is_some() {
                                         booted = false;
                                         ready_frames = 0;
                                         pending.clear();
+                                        jasmin_boot = fitted == Some(Board::Jasmin);
                                     }
-                                    format!("Disquette dans le lecteur {}", ["A", "B"][drive])
+                                    match fitted {
+                                        Some(Board::Jasmin) => "Jasmin : démarrage".to_string(),
+                                        Some(Board::Microdisc) => {
+                                            "Microdisc : démarrage".to_string()
+                                        }
+                                        None => format!(
+                                            "Disquette dans le lecteur {}",
+                                            ["A", "B"][drive]
+                                        ),
+                                    }
                                 }
                             };
                             osd = Some((msg, Instant::now()));
@@ -393,6 +481,7 @@ fn main() -> Result<(), String> {
                 Event::KeyDown {
                     scancode: Some(sc),
                     keycode,
+                    keymod,
                     repeat: false,
                     ..
                 } => match sc {
@@ -403,11 +492,23 @@ fn main() -> Result<(), String> {
                         }
                         next = Instant::now();
                     }
+                    Scancode::F1 if keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD) => {
+                        let msg = if oric.jasmin_boot() {
+                            booted = false;
+                            ready_frames = JASMIN_BOOT_GUARD;
+                            "Jasmin : BOOT"
+                        } else {
+                            "Pas d'interface Jasmin"
+                        };
+                        osd = Some((msg.to_string(), Instant::now()));
+                    }
                     Scancode::F1 => oric.nmi_button(),
                     Scancode::F2 => {
                         oric.hard_reset();
                         booted = false;
                         ready_frames = 0;
+                        jasmin_boot =
+                            matches!(oric.bus.disk_interface, Some(DiskInterface::Jasmin(_)));
                     }
                     Scancode::F3 => {
                         if let Some(t) = &mut oric.bus.tape {
@@ -496,6 +597,12 @@ fn main() -> Result<(), String> {
             } else {
                 ready_frames = 0;
             }
+        }
+        if booted && jasmin_boot {
+            jasmin_boot = false;
+            oric.jasmin_boot();
+            booted = false;
+            ready_frames = JASMIN_BOOT_GUARD;
         }
         if booted && !pending.is_empty() {
             oric.type_text(&std::mem::take(&mut pending));
@@ -587,7 +694,11 @@ fn main() -> Result<(), String> {
         }
         canvas.present();
 
-        let disk_busy = oric.bus.microdisc.as_ref().is_some_and(|md| md.fdc.busy());
+        let disk_busy = oric
+            .bus
+            .disk_interface
+            .as_ref()
+            .is_some_and(|d| d.fdc().busy());
         let new_title = match (&oric.bus.tape, tape_running, &oric.bus.recorder) {
             _ if disk_busy => "RustOric — disk".to_string(),
             (_, _, Some(_)) => "RustOric — recording".to_string(),

@@ -1,10 +1,12 @@
-//! Boots every .dsk of a folder of zips and reports the screen.
+//! Boots every .dsk of a folder of zips (on a Jasmin when the boot sector
+//! is written for one, else on a Microdisc) and reports the screen.
 use rustoric::{Disk, Oric};
 use std::io::Read;
 fn main() {
     let dir = std::env::args().nth(1).unwrap();
     let rom = std::fs::read("roms/basic11b.rom").unwrap();
     let eprom = std::fs::read("roms/microdis.rom").unwrap();
+    let jasmin = std::fs::read("roms/jasmin.rom").ok();
     let mut entries: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
         .flatten()
@@ -32,8 +34,17 @@ fn main() {
             }
         };
         let mut oric = Oric::new(rom.clone()).unwrap();
-        oric.attach_microdisc(eprom.clone()).unwrap();
+        let on_jasmin = disk.boots_on_jasmin() && jasmin.is_some();
+        if on_jasmin {
+            oric.attach_jasmin(jasmin.clone().unwrap()).unwrap();
+        } else {
+            oric.attach_microdisc(eprom.clone()).unwrap();
+        }
         oric.insert_disk(0, disk).unwrap();
+        if on_jasmin {
+            oric.run_until_ready(500);
+            oric.jasmin_boot();
+        }
         for _ in 0..1500 {
             oric.run_frame();
         }

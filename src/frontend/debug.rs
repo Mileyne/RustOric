@@ -3,7 +3,7 @@
 //! VIA, AY, ULA and tape, and the frame timing. F10 toggles it; when the
 //! emulation is paused (F7) it also lists the stepping keys.
 
-use rustoric::Oric;
+use rustoric::{DiskInterface, Oric};
 
 use super::text::{TextRenderer, fill};
 
@@ -216,9 +216,9 @@ pub fn render(
         p.line("recording", RED);
     }
 
-    if let Some(md) = &bus.microdisc {
-        let f = &md.fdc;
-        p.head("── MICRODISC / WD1793 ──");
+    if let Some(board) = &bus.disk_interface {
+        let f = board.fdc();
+        p.head(&format!("── {} / WD1793 ──", board.name().to_uppercase()));
         p.line(
             &format!(
                 "CMD {:02X}  ST {:02X}  T {:02X}  S {:02X}  D {:02X}",
@@ -243,17 +243,27 @@ pub fn render(
             ),
             FG,
         );
-        p.line(
-            &format!(
-                "CTRL {:02X}  {}  {}  {}{}",
+        let lines =
+            if f.intrq { "INTRQ " } else { "" }.to_string() + if f.drq { "DRQ" } else { "" };
+        let mapping = match board {
+            DiskInterface::Microdisc(md) => format!(
+                "CTRL {:02X}  {}  {}  {lines}",
                 md.control,
                 if md.romdis() { "overlay" } else { "BASIC" },
                 if md.eprom_visible() { "EPROM" } else { "" },
-                if f.intrq { "INTRQ " } else { "" },
-                if f.drq { "DRQ" } else { "" }
             ),
-            DIM,
-        );
+            DiskInterface::Jasmin(j) => format!(
+                "{}  {lines}",
+                if j.overlay {
+                    "overlay"
+                } else if j.romdis {
+                    "boot ROM"
+                } else {
+                    "BASIC"
+                },
+            ),
+        };
+        p.line(&mapping, DIM);
     }
 
     p.head("── PERF ──");

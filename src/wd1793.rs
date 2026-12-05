@@ -25,6 +25,11 @@ const SETTLE_CYCLES: u32 = 30_000;
 /// The index hole is seen for about 4 ms.
 const INDEX_BYTES: usize = 125;
 
+#[cfg(feature = "serde")]
+fn yes() -> bool {
+    true
+}
+
 pub mod status {
     pub const BUSY: u8 = 0x01;
     pub const INDEX: u8 = 0x02;
@@ -90,6 +95,10 @@ pub struct Wd1793 {
     pub drives: [Drive; 4],
     /// Report CRC errors found on the disk (default: off, see above).
     pub check_crc: bool,
+    /// Honour the side compare flag (C, bit 1) of type II/III commands
+    /// (default: on; the Jasmin turns it off).
+    #[cfg_attr(feature = "serde", serde(default = "yes"))]
+    pub side_compare: bool,
     /// Selected drive and side (set by the board).
     pub drive: usize,
     pub side: usize,
@@ -135,6 +144,7 @@ impl Wd1793 {
             drq: false,
             drives: Default::default(),
             check_crc: false,
+            side_compare: true,
             drive: 0,
             side: 0,
             phase: Phase::Idle,
@@ -158,9 +168,11 @@ impl Wd1793 {
     pub fn reset(&mut self) {
         let drives = std::mem::take(&mut self.drives);
         let check_crc = self.check_crc;
+        let side_compare = self.side_compare;
         *self = Wd1793::new();
         self.drives = drives;
         self.check_crc = check_crc;
+        self.side_compare = side_compare;
     }
 
     fn disk(&self) -> Option<&Disk> {
@@ -416,7 +428,8 @@ impl Wd1793 {
                     self.found = None;
                     return;
                 }
-                let side_ok = cmd & 0x02 == 0 || (id.side & 1) == ((cmd >> 3) & 1);
+                let side_ok =
+                    !self.side_compare || cmd & 0x02 == 0 || (id.side & 1) == ((cmd >> 3) & 1);
                 if id.track != self.track || id.sector != self.sector || !side_ok {
                     return;
                 }
