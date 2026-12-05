@@ -129,9 +129,9 @@ fn main() -> Result<(), String> {
     let mut oric = Oric::new(rom)?;
     oric.bus.ay.set_sample_rate(SAMPLE_RATE as u32);
 
-    // Let the ROM reach "Ready" before typing.
-    for _ in 0..100 {
-        oric.run_frame();
+    // Let the ROM reach "Ready" before typing (keys pressed earlier are lost).
+    if !oric.run_until_ready(500) {
+        eprintln!("warning: BASIC prompt not seen, typing anyway");
     }
     oric.bus.ay.take_samples();
     if let Some(t) = &args.type_text {

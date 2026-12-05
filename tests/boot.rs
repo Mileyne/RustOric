@@ -21,9 +21,7 @@ fn boots_to_ready() {
 
 fn boot() -> Option<Oric> {
     let mut oric = oric()?;
-    for _ in 0..150 {
-        oric.run_frame();
-    }
+    assert!(oric.run_until_ready(500));
     Some(oric)
 }
 

@@ -204,6 +204,22 @@ impl Oric {
         self.update_typing();
     }
 
+    /// Runs until BASIC shows `Ready` (about 2.5 s after power-on), plus a
+    /// few frames so that the keyboard is being scanned; gives up after
+    /// `max_frames`. Returns whether `Ready` was seen.
+    pub fn run_until_ready(&mut self, max_frames: u32) -> bool {
+        for _ in 0..max_frames {
+            self.run_frame();
+            if self.screen_text().iter().any(|l| l.trim() == "Ready") {
+                for _ in 0..10 {
+                    self.run_frame();
+                }
+                return true;
+            }
+        }
+        false
+    }
+
     /// Runs at least `cycles` cycles.
     pub fn run_cycles(&mut self, cycles: u64) {
         let end = self.bus.cycles + cycles;
