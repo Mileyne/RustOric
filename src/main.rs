@@ -1,14 +1,20 @@
 //! SDL2 frontend.
 //!
 //! ```text
-//! rustoric [--rom FILE] [--type TEXT] [--fast-boot] [--fast-tape] [FILE.tap|FILE.zip]
+//! rustoric [--rom FILE] [--disk-rom FILE] [--type TEXT] [--fast-boot]
+//!          [--fast-tape] [FILE.tap|FILE.dsk|FILE.zip]...
 //! ```
 //!
-//! A .tap (or a .zip holding one) given on the command line, or dropped on
-//! the window, is inserted and `CLOAD""` is typed automatically once BASIC
-//! is ready. Everything runs
-//! in real time by default; `--fast-boot` runs flat out until the BASIC
-//! prompt, `--fast-tape` while the tape motor is on.
+//! A tape (.tap, or a .zip holding one) given on the command line or
+//! dropped on the window is inserted and `CLOAD""` is typed automatically
+//! once BASIC is ready. A disk (.dsk in MFM_DISK format, or a .zip holding
+//! one) fits a Microdisc interface (EPROM `roms/microdis.rom`) and boots
+//! from drive A; a second disk on the command line goes into drive B.
+//! Dropping a disk on a running Microdisc swaps the disk in drive A (drive
+//! B with Shift held) without resetting. Modified disks are written back to
+//! their .dsk file when replaced or on exit (not when they came from a
+//! .zip). Everything runs in real time by default; `--fast-boot` runs flat
+//! out until the BASIC prompt, `--fast-tape` while the tape motor is on.
 //!
 //! Keys: letters follow the host layout, the other keys their position on a
 //! QWERTY keyboard. Alt = FUNCT. F1 = reset button (NMI), F2 = power cycle,
@@ -22,19 +28,19 @@
 
 mod frontend;
 
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use rustoric::ula::{HEIGHT, WIDTH};
-use rustoric::{Key, Oric, Recorder, Tape};
+use rustoric::{Disk, Key, Oric, Recorder, Tape};
 use sdl2::audio::{AudioQueue, AudioSpecDesired};
-use sdl2::event::Event;
+use sdl2::event::{Event, WindowEvent};
 use sdl2::keyboard::{Keycode, Mod, Scancode};
 use sdl2::pixels::PixelFormatEnum;
 use sdl2::rect::Rect;
 use sdl2::render::BlendMode;
 
 use frontend::debug::{self, Perf};
+use frontend::input::Input;
 use frontend::savestate;
 use frontend::text::TextRenderer;
 
@@ -43,6 +49,8 @@ const SAMPLE_RATE: i32 = 44_100;
 const FRAME: Duration = Duration::from_millis(20);
 const TURBO_FRAMES: u32 = 25;
 
+/// Physical mapping of letters and special keys; None for digits and
+/// symbols, which are typed by their character (see `frontend::input`).
 fn oric_key(scancode: Scancode, keycode: Option<Keycode>) -> Option<Key> {
     // Letters by symbol, so AZERTY users get the letter printed on the key.
     if let Some(k) = keycode {
@@ -56,26 +64,6 @@ fn oric_key(scancode: Scancode, keycode: Option<Keycode>) -> Option<Key> {
     }
     use Scancode as S;
     Some(match scancode {
-        S::Num1 => Key::Char('1'),
-        S::Num2 => Key::Char('2'),
-        S::Num3 => Key::Char('3'),
-        S::Num4 => Key::Char('4'),
-        S::Num5 => Key::Char('5'),
-        S::Num6 => Key::Char('6'),
-        S::Num7 => Key::Char('7'),
-        S::Num8 => Key::Char('8'),
-        S::Num9 => Key::Char('9'),
-        S::Num0 => Key::Char('0'),
-        S::Minus => Key::Char('-'),
-        S::Equals => Key::Char('='),
-        S::LeftBracket => Key::Char('['),
-        S::RightBracket => Key::Char(']'),
-        S::Backslash | S::NonUsBackslash => Key::Char('\\'),
-        S::Semicolon => Key::Char(';'),
-        S::Apostrophe => Key::Char('\''),
-        S::Comma => Key::Char(','),
-        S::Period => Key::Char('.'),
-        S::Slash => Key::Char('/'),
         S::Space => Key::Space,
         S::Return | S::KpEnter => Key::Return,
         S::Escape => Key::Escape,
@@ -94,7 +82,8 @@ fn oric_key(scancode: Scancode, keycode: Option<Keycode>) -> Option<Key> {
 
 struct Args {
     rom: String,
-    tap: Option<String>,
+    disk_rom: String,
+    files: Vec<String>,
     type_text: Option<String>,
     fast_boot: bool,
     fast_tape: bool,
@@ -103,7 +92,8 @@ struct Args {
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
         rom: std::env::var("RUSTORIC_ROM").unwrap_or_else(|_| "roms/basic11b.rom".into()),
-        tap: None,
+        disk_rom: std::env::var("RUSTORIC_DISK_ROM").unwrap_or_else(|_| "roms/microdis.rom".into()),
+        files: Vec::new(),
         type_text: None,
         fast_boot: false,
         fast_tape: false,
@@ -112,6 +102,7 @@ fn parse_args() -> Result<Args, String> {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--rom" => args.rom = it.next().ok_or("--rom needs a file")?,
+            "--disk-rom" => args.disk_rom = it.next().ok_or("--disk-rom needs a file")?,
             "--type" => {
                 args.type_text = Some(it.next().ok_or("--type needs text")?.replace("\\n", "\n"))
             }
@@ -119,19 +110,19 @@ fn parse_args() -> Result<Args, String> {
             "--fast-tape" => args.fast_tape = true,
             "-h" | "--help" => {
                 println!(
-                    "usage: rustoric [--rom FILE] [--type TEXT] [--fast-boot] [--fast-tape] [FILE.tap|FILE.zip]"
+                    "usage: rustoric [--rom FILE] [--disk-rom FILE] [--type TEXT] [--fast-boot] [--fast-tape] [FILE.tap|FILE.dsk|FILE.zip]..."
                 );
                 std::process::exit(0);
             }
             _ if a.starts_with('-') => return Err(format!("unknown option {a}")),
-            _ => args.tap = Some(a),
+            _ => args.files.push(a),
         }
     }
     Ok(args)
 }
 
-/// Save-state slot of a tape: its file name without extension.
-fn tape_key(path: &str) -> String {
+/// Save-state slot of a tape or disk: its file name without extension.
+fn media_key(path: &str) -> String {
     std::path::Path::new(path)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -161,9 +152,108 @@ fn game_rect(win_w: u32, win_h: u32) -> Rect {
     )
 }
 
-fn insert_tap(oric: &mut Oric, path: &str) -> Result<(), String> {
-    let (data, source) = frontend::files::read_tape(path)?;
-    let tape = Tape::from_tap(&data).map_err(|e| format!("{source}: {e}"))?;
+/// Where each drive's disk is written back (None: from an archive).
+type DiskPaths = [Option<String>; 4];
+
+/// Writes a modified disk back to its .dsk file (atomically).
+fn flush_disk(oric: &mut Oric, drive: usize, paths: &DiskPaths) {
+    let Some(md) = &mut oric.bus.microdisc else {
+        return;
+    };
+    let Some(disk) = &mut md.fdc.drives[drive].disk else {
+        return;
+    };
+    if !disk.dirty {
+        return;
+    }
+    let name = ["A", "B", "C", "D"][drive];
+    match &paths[drive] {
+        Some(path) => {
+            let tmp = format!("{path}.tmp");
+            let result =
+                std::fs::write(&tmp, disk.to_mfm()).and_then(|()| std::fs::rename(&tmp, path));
+            match result {
+                Ok(()) => {
+                    disk.dirty = false;
+                    println!("drive {name}: changes written to {path}");
+                }
+                Err(e) => eprintln!("drive {name}: cannot write {path}: {e}"),
+            }
+        }
+        None => eprintln!("drive {name}: changes not saved (disk read from an archive)"),
+    }
+}
+
+enum Inserted {
+    Tape,
+    /// A disk; `booting` when the Microdisc was just fitted (power cycle).
+    Disk {
+        booting: bool,
+    },
+}
+
+/// Inserts a tape, or a disk in `drive` (fitting the Microdisc first if
+/// needed).
+fn insert_media(
+    oric: &mut Oric,
+    path: &str,
+    drive: usize,
+    disk_rom: &str,
+    paths: &mut DiskPaths,
+) -> Result<Inserted, String> {
+    let media = frontend::files::read_media(path)?;
+    match media.kind {
+        frontend::files::Kind::Tape => {
+            insert_tape_data(oric, &media.data, &media.source)?;
+            Ok(Inserted::Tape)
+        }
+        frontend::files::Kind::Disk => {
+            let disk = Disk::from_mfm(&media.data).map_err(|e| format!("{}: {e}", media.source))?;
+            let booting = oric.bus.microdisc.is_none();
+            if booting {
+                let eprom = std::fs::read(disk_rom)
+                    .map_err(|e| format!("Microdisc EPROM {disk_rom}: {e}"))?;
+                oric.attach_microdisc(eprom)?;
+            } else {
+                flush_disk(oric, drive, paths);
+            }
+            println!(
+                "{}: disk in drive {}, {} side(s), {} tracks",
+                media.source,
+                ["A", "B", "C", "D"][drive],
+                disk.sides,
+                disk.tracks
+            );
+            oric.insert_disk(drive, disk)?;
+            paths[drive] = media.writable.then(|| path.to_string());
+            Ok(Inserted::Disk { booting })
+        }
+    }
+}
+
+/// Shift is held. During a drag and drop the Finder has the keyboard
+/// focus, so SDL may not see the key: on macOS ask the system directly.
+fn shift_held(sdl: &sdl2::Sdl) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "ApplicationServices", kind = "framework")]
+        unsafe extern "C" {
+            fn CGEventSourceFlagsState(state_id: i32) -> u64;
+        }
+        const COMBINED_SESSION_STATE: i32 = 0;
+        const FLAG_MASK_SHIFT: u64 = 0x0002_0000;
+        // SAFETY: a plain query with no pointer arguments.
+        if unsafe { CGEventSourceFlagsState(COMBINED_SESSION_STATE) } & FLAG_MASK_SHIFT != 0 {
+            return true;
+        }
+    }
+    sdl.keyboard()
+        .mod_state()
+        .intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD)
+}
+
+fn insert_tape_data(oric: &mut Oric, data: &[u8], source: &str) -> Result<(), String> {
+    let tape = Tape::from_tap(data).map_err(|e| format!("{source}: {e}"))?;
     for p in &tape.programs {
         println!(
             "{source}: \"{}\" {} {:04X}-{:04X}{}",
@@ -191,16 +281,21 @@ fn main() -> Result<(), String> {
         pending.push_str(t);
     }
     let mut save_key = "basic".to_string();
-    if let Some(path) = &args.tap {
-        insert_tap(&mut oric, path)?;
-        pending.push_str("CLOAD\"\"\n");
-        save_key = tape_key(path);
+    let mut disk_paths: DiskPaths = Default::default();
+    let mut next_drive = 0;
+    for path in &args.files {
+        match insert_media(&mut oric, path, next_drive, &args.disk_rom, &mut disk_paths)? {
+            Inserted::Tape => pending.push_str("CLOAD\"\"\n"),
+            Inserted::Disk { .. } => next_drive = (next_drive + 1).min(3),
+        }
+        save_key = media_key(path);
     }
     let mut booted = false;
     let mut ready_frames = 0;
 
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
+    video.text_input().start();
     let audio = sdl.audio()?;
     let window = video
         .window("RustOric", WIDTH as u32 * SCALE, HEIGHT as u32 * SCALE)
@@ -224,7 +319,7 @@ fn main() -> Result<(), String> {
     queue.resume();
 
     let mut events = sdl.event_pump()?;
-    let mut pressed: HashMap<Scancode, Key> = HashMap::new();
+    let mut input = Input::default();
     let mut turbo_key = false;
     let mut next = Instant::now();
     let mut dc = 0.0f32;
@@ -244,13 +339,35 @@ fn main() -> Result<(), String> {
         for event in events.poll_iter() {
             match event {
                 Event::Quit { .. } => break 'main,
-                Event::DropFile { filename, .. } => match insert_tap(&mut oric, &filename) {
-                    Ok(()) => {
-                        pending.push_str("CLOAD\"\"\n");
-                        save_key = tape_key(&filename);
+                Event::DropFile { filename, .. } => {
+                    let shift = shift_held(&sdl);
+                    let drive = if shift { 1 } else { 0 };
+                    match insert_media(&mut oric, &filename, drive, &args.disk_rom, &mut disk_paths)
+                    {
+                        Ok(inserted) => {
+                            save_key = media_key(&filename);
+                            let msg = match inserted {
+                                Inserted::Tape => {
+                                    pending.push_str("CLOAD\"\"\n");
+                                    "Cassette insérée".to_string()
+                                }
+                                Inserted::Disk { booting } => {
+                                    if booting {
+                                        booted = false;
+                                        ready_frames = 0;
+                                        pending.clear();
+                                    }
+                                    format!("Disquette dans le lecteur {}", ["A", "B"][drive])
+                                }
+                            };
+                            osd = Some((msg, Instant::now()));
+                        }
+                        Err(e) => {
+                            eprintln!("{e}");
+                            osd = Some((format!("Fichier refusé : {e}"), Instant::now()));
+                        }
                     }
-                    Err(e) => eprintln!("{e}"),
-                },
+                }
                 // Stepping keys repeat when held.
                 Event::KeyDown {
                     scancode: Some(Scancode::F8),
@@ -334,9 +451,7 @@ fn main() -> Result<(), String> {
                         let msg = match savestate::load(&mut oric, &save_key) {
                             Ok(path) => {
                                 println!("[savestate] loaded {}", path.display());
-                                for (_, k) in pressed.drain() {
-                                    oric.set_key(k, false);
-                                }
+                                input.release_all(&mut oric);
                                 pending.clear();
                                 booted = true;
                                 next = Instant::now();
@@ -353,10 +468,7 @@ fn main() -> Result<(), String> {
                     Scancode::F12 => break 'main,
                     Scancode::Tab => turbo_key = true,
                     _ => {
-                        if let Some(k) = oric_key(sc, keycode) {
-                            pressed.insert(sc, k);
-                            oric.set_key(k, true);
-                        }
+                        input.key_down(&mut oric, sc, oric_key(sc, keycode));
                     }
                 },
                 Event::KeyUp {
@@ -365,10 +477,13 @@ fn main() -> Result<(), String> {
                     if sc == Scancode::Tab {
                         turbo_key = false;
                     }
-                    if let Some(k) = pressed.remove(&sc) {
-                        oric.set_key(k, false);
-                    }
+                    input.key_up(&mut oric, sc);
                 }
+                Event::TextInput { text, .. } => input.text(&mut oric, &text),
+                Event::Window {
+                    win_event: WindowEvent::FocusLost,
+                    ..
+                } => input.release_all(&mut oric),
                 _ => {}
             }
         }
@@ -472,7 +587,9 @@ fn main() -> Result<(), String> {
         }
         canvas.present();
 
+        let disk_busy = oric.bus.microdisc.as_ref().is_some_and(|md| md.fdc.busy());
         let new_title = match (&oric.bus.tape, tape_running, &oric.bus.recorder) {
+            _ if disk_busy => "RustOric — disk".to_string(),
             (_, _, Some(_)) => "RustOric — recording".to_string(),
             (Some(t), true, _) => format!("RustOric — tape {:.0}%", t.progress() * 100.0),
             _ => "RustOric".to_string(),
@@ -492,6 +609,9 @@ fn main() -> Result<(), String> {
         } else {
             next = now;
         }
+    }
+    for drive in 0..4 {
+        flush_disk(&mut oric, drive, &disk_paths);
     }
     Ok(())
 }

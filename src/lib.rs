@@ -6,12 +6,16 @@
 //! cassette (.tap images played as a real signal on CB1).
 
 pub mod ay;
+pub mod disk;
 pub mod keyboard;
+pub mod microdisc;
 pub mod oric;
 pub mod tape;
 pub mod ula;
 pub mod via;
+pub mod wd1793;
 
+pub use disk::Disk;
 pub use keyboard::Key;
 #[cfg(feature = "serde")]
 pub use oric::Snapshot;

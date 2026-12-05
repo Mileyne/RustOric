@@ -17,7 +17,9 @@
 use rust6502::{Bus, Cpu};
 
 use crate::ay::{Ay, BusMode};
+use crate::disk::Disk;
 use crate::keyboard::{Key, Keyboard, keys_for_char};
+use crate::microdisc::Microdisc;
 use crate::tape::{Recorder, Tape};
 use crate::ula::Ula;
 use crate::via::Via;
@@ -33,6 +35,8 @@ pub struct OricBus {
     pub ula: Ula,
     pub keyboard: Keyboard,
     pub tape: Option<Tape>,
+    /// Disk interface, if fitted.
+    pub microdisc: Option<Microdisc>,
     /// When set, the signal written on PB7 while the motor runs is decoded.
     pub recorder: Option<Recorder>,
     /// Cycles since power-on.
@@ -79,10 +83,28 @@ impl OricBus {
         }
     }
 
+    /// What answers at C000h-FFFFh: the BASIC ROM, or with a Microdisc
+    /// asserting /ROMDIS, its EPROM (E000h-FFFFh) or the overlay RAM.
+    fn upper(&self, addr: u16) -> u8 {
+        match &self.microdisc {
+            Some(md) if md.romdis() => {
+                if addr >= 0xE000 && md.eprom_visible() {
+                    md.eprom[(addr - 0xE000) as usize]
+                } else {
+                    self.ram[addr as usize]
+                }
+            }
+            _ => self.rom[(addr - 0xC000) as usize],
+        }
+    }
+
     /// Reads memory without side effects (debugger, tests).
     pub fn peek(&self, addr: u16) -> u8 {
         match addr {
-            0xC000..=0xFFFF => self.rom[(addr - 0xC000) as usize],
+            0x0310..=0x031F if self.microdisc.is_some() => {
+                self.microdisc.as_ref().unwrap().peek(addr)
+            }
+            0xC000..=0xFFFF => self.upper(addr),
             _ => self.ram[addr as usize],
         }
     }
@@ -92,6 +114,9 @@ impl OricBus {
         self.via.tick(true);
         self.ula.tick(&self.ram[..]);
         self.ay.tick();
+        if let Some(md) = &mut self.microdisc {
+            md.fdc.tick();
+        }
         if self.motor_on() {
             if let Some(tape) = &mut self.tape {
                 tape.tick();
@@ -109,8 +134,11 @@ impl OricBus {
 impl Bus for OricBus {
     fn read(&mut self, addr: u16) -> u8 {
         let v = match addr {
+            0x0310..=0x031F if self.microdisc.is_some() => {
+                self.microdisc.as_mut().unwrap().read(addr)
+            }
             0x0300..=0x03FF => self.via_read(addr as u8 & 0x0F),
-            0xC000..=0xFFFF => self.rom[(addr - 0xC000) as usize],
+            0xC000..=0xFFFF => self.upper(addr),
             _ => self.ram[addr as usize],
         };
         self.tick();
@@ -119,6 +147,9 @@ impl Bus for OricBus {
 
     fn write(&mut self, addr: u16, value: u8) {
         match addr {
+            0x0310..=0x031F if self.microdisc.is_some() => {
+                self.microdisc.as_mut().unwrap().write(addr, value)
+            }
             0x0300..=0x03FF => self.via_write(addr as u8 & 0x0F, value),
             _ => self.ram[addr as usize] = value,
         }
@@ -126,7 +157,7 @@ impl Bus for OricBus {
     }
 
     fn irq_line(&mut self) -> bool {
-        self.via.irq()
+        self.via.irq() || self.microdisc.as_ref().is_some_and(|md| md.irq())
     }
 
     fn nmi_line(&mut self) -> bool {
@@ -167,6 +198,7 @@ impl Oric {
                 ula: Ula::new(),
                 keyboard: Keyboard::default(),
                 tape: None,
+                microdisc: None,
                 recorder: None,
                 cycles: 0,
                 nmi_hold: 0,
@@ -180,13 +212,54 @@ impl Oric {
         Ok(oric)
     }
 
-    /// Power cycle: RAM cleared, chips reset, CPU reset.
+    /// Power cycle: chips and CPU reset, RAM back to its power-on state.
+    ///
+    /// DRAM does not come up empty: like other Oric emulators, the RAM is
+    /// filled with alternating 128-byte blocks of 00h and FFh, the stripes
+    /// seen on a real machine. Software depends on it: Sedoric's boot
+    /// sector sums 0080h-37FFh and loads only 4 sectors if it finds 0.
     pub fn hard_reset(&mut self) {
-        self.bus.ram.fill(0);
+        for (i, b) in self.bus.ram.iter_mut().enumerate() {
+            *b = if i & 0x80 == 0 { 0x00 } else { 0xFF };
+        }
         self.bus.via = Via::new();
         self.bus.ay.reset();
         self.bus.keyboard.release_all();
+        if let Some(md) = &mut self.bus.microdisc {
+            md.reset();
+        }
         self.cpu.reset(&mut self.bus);
+    }
+
+    /// Fits a Microdisc interface with its 8 KB EPROM (drives empty) and
+    /// powers the machine up again, so that it boots from the EPROM.
+    pub fn attach_microdisc(&mut self, eprom: Vec<u8>) -> Result<(), String> {
+        self.bus.microdisc = Some(Microdisc::new(eprom)?);
+        self.hard_reset();
+        Ok(())
+    }
+
+    /// Inserts a disk in a Microdisc drive (0-3).
+    pub fn insert_disk(&mut self, drive: usize, disk: Disk) -> Result<(), String> {
+        let md = self.bus.microdisc.as_mut().ok_or("no Microdisc fitted")?;
+        md.fdc
+            .drives
+            .get_mut(drive)
+            .ok_or("drive must be 0-3")?
+            .disk = Some(disk);
+        Ok(())
+    }
+
+    /// The disk in a drive.
+    pub fn disk(&self, drive: usize) -> Option<&Disk> {
+        self.bus
+            .microdisc
+            .as_ref()?
+            .fdc
+            .drives
+            .get(drive)?
+            .disk
+            .as_ref()
     }
 
     /// The Atmos reset button (pulses /NMI: warm start, program kept).
@@ -355,6 +428,9 @@ pub struct Snapshot {
     pub ay: Ay,
     pub ula: Ula,
     pub tape: Option<Tape>,
+    /// Disk interface with its drives and disks (the EPROM is not saved).
+    #[serde(default)]
+    pub microdisc: Option<Microdisc>,
     pub cycles: u64,
     pub nmi_hold: u32,
 }
@@ -371,6 +447,7 @@ impl Oric {
             ay: b.ay.clone(),
             ula: b.ula.clone(),
             tape: b.tape.clone(),
+            microdisc: b.microdisc.clone(),
             cycles: b.cycles,
             nmi_hold: b.nmi_hold,
         }
@@ -382,6 +459,14 @@ impl Oric {
         if s.rom_hash != rom_hash(&self.bus.rom) {
             return Err("state saved with another ROM".into());
         }
+        let microdisc = match (s.microdisc, &self.bus.microdisc) {
+            (None, _) => None,
+            (Some(mut md), Some(current)) => {
+                md.eprom = current.eprom.clone();
+                Some(md)
+            }
+            (Some(_), None) => return Err("state saved with a Microdisc, none fitted".into()),
+        };
         let ram: Box<[u8; 0x10000]> = s
             .ram
             .into_boxed_slice()
@@ -395,6 +480,7 @@ impl Oric {
         b.ay.set_sample_rate(rate);
         b.ula = s.ula;
         b.tape = s.tape;
+        b.microdisc = microdisc;
         b.cycles = s.cycles;
         b.nmi_hold = s.nmi_hold;
         b.keyboard.release_all();

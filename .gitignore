@@ -3,3 +3,7 @@
 /tapes
 .DS_Store
 .claude/
+/disks
+*.dsk
+*.tap
+*.zip

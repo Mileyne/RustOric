@@ -216,6 +216,46 @@ pub fn render(
         p.line("recording", RED);
     }
 
+    if let Some(md) = &bus.microdisc {
+        let f = &md.fdc;
+        p.head("── MICRODISC / WD1793 ──");
+        p.line(
+            &format!(
+                "CMD {:02X}  ST {:02X}  T {:02X}  S {:02X}  D {:02X}",
+                f.command,
+                f.status(),
+                f.track,
+                f.sector,
+                f.data
+            ),
+            if f.busy() { GRN } else { FG },
+        );
+        let drive = ["A", "B", "C", "D"][f.drive];
+        let disk = match &f.drives[f.drive].disk {
+            Some(d) if d.dirty => "modified",
+            Some(_) => "disk",
+            None => "empty",
+        };
+        p.line(
+            &format!(
+                "drive {drive} ({disk})  side {}  cyl {:2}  byte {:4}",
+                f.side, f.drives[f.drive].cylinder, f.pos
+            ),
+            FG,
+        );
+        p.line(
+            &format!(
+                "CTRL {:02X}  {}  {}  {}{}",
+                md.control,
+                if md.romdis() { "overlay" } else { "BASIC" },
+                if md.eprom_visible() { "EPROM" } else { "" },
+                if f.intrq { "INTRQ " } else { "" },
+                if f.drq { "DRQ" } else { "" }
+            ),
+            DIM,
+        );
+    }
+
     p.head("── PERF ──");
     const BUDGET: u64 = 20_000;
     let col = |v: u64| {

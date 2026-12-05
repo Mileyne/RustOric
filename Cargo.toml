@@ -26,6 +26,7 @@ serde = ["dep:serde", "rust6502/serde"]
 frontend = ["dep:sdl2", "serde", "dep:serde_json", "dep:dirs", "dep:fontdue", "dep:zip"]
 
 [dev-dependencies]
+zip = { version = "2", default-features = false, features = ["deflate"] }
 serde_json = "1"
 
 [[bin]]

@@ -2,5 +2,6 @@
 
 pub mod debug;
 pub mod files;
+pub mod input;
 pub mod savestate;
 pub mod text;

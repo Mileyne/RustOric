@@ -23,11 +23,20 @@ Rust6502.
   from the ROM table.
 - **Tape**: .tap images played as a real signal on CB1 and read by the ROM's
   own loader; the PB7 output can be recorded and saved as a .tap (CSAVE).
+- **Microdisc** (disk interface): WD1793 controller, boot EPROM, overlay RAM
+  (/ROMDIS), up to 4 drives. The disk turns: one byte passes under the head
+  every 32 µs, sectors are found when they come round, DRQ is raised byte
+  by byte (late reads lose data), steps and head settling take their real
+  time. Disk images in the `MFM_DISK` format (raw tracks), read and written,
+  formatting included (Write Track). Boots Sedoric, Oric DOS and the
+  Microdisc games and demos.
 
 ## ROM
 
 The Atmos ROM (`basic11b.rom`, BASIC 1.1, 16 KB) is not distributed: put it
-in `roms/`, or pass `--rom FILE` (or set `RUSTORIC_ROM`).
+in `roms/`, or pass `--rom FILE` (or set `RUSTORIC_ROM`). Disks also need
+the Microdisc EPROM (`microdis.rom`, 8 KB) in `roms/` (or `--disk-rom FILE`,
+`RUSTORIC_DISK_ROM`).
 
 ## Usage
 
@@ -35,7 +44,21 @@ in `roms/`, or pass `--rom FILE` (or set `RUSTORIC_ROM`).
 cargo run --release -- game.tap          # inserts the tape, types CLOAD"" at the prompt
 cargo run --release -- --type 'PRINT 1+1\n'
 cargo run --release -- --fast-boot --fast-tape game.tap
+cargo run --release -- sedoric3.dsk      # fits the Microdisc, boots drive A
+cargo run --release -- sedoric3.dsk game.dsk   # second disk in drive B
 ```
+
+**Disks**: a disk on the command line or dropped on the window fits the
+Microdisc and boots it; once it is fitted, dropping a disk swaps the one in
+drive A (drive B with Shift held) without resetting. Most "[Sedoric]" disks
+of the collections are *slave* disks, which hold no DOS (Sedoric shows
+"DOS is altered" if booted from one, as on a real machine): boot a master
+disk such as Sedoric 3 first, then swap. Under Sedoric, a `.COM` program runs
+by typing its name (`PACMAN`); drive B is named in the command (`DIR B:`,
+`B-PACMAN`, `LOAD "B-GAME"`); a plain `DIR` lists drive A. Modified disks are written back to
+their `.dsk` file when replaced and on exit; disks read from a `.zip` are
+not (changes are lost, a message says so). Disk images often carry dummy
+CRCs: they are not checked (`Wd1793::check_crc` enables strict checking).
 
 Everything runs in real time by default (boot ~2.5 s, an 8 KB tape about a
 minute). `--fast-boot` runs flat out until the BASIC prompt, `--fast-tape`
@@ -47,7 +70,7 @@ Requires SDL2 (`brew install sdl2`). The library builds without it:
 | Key | Action |
 |-----|--------|
 | letters | as printed on your keyboard (AZERTY works) |
-| other keys | by position on a QWERTY keyboard |
+| digits and symbols | by the character typed, whatever the layout (`:` on AZERTY gives the Oric's SHIFT+`;`) |
 | Alt | FUNCT |
 | F1 | reset button (NMI, warm start) |
 | F2 | power cycle |
@@ -61,9 +84,8 @@ Requires SDL2 (`brew install sdl2`). The library builds without it:
 | F12 | quit |
 | Tab (held) | turbo |
 
-A .tap file, or a .zip archive holding one (the first `.tap` entry, or
-failing that the first file starting with the 16h synchro byte), can be
-given on the command line or dropped on the window.
+Tapes and disks can be plain files or in a `.zip` (first `.dsk`, else
+first `.tap`, else the first file recognised by its content).
 
 **Save states**: one slot per program (the name of the last tape inserted,
 or `basic`), stored as JSON in
@@ -87,8 +109,16 @@ cargo test --release
 Unit tests for each chip, and whole-machine tests with the ROM: boot to
 `Ready`, BASIC typed through the keyboard matrix, CSAVE → recording → CLOAD
 → RUN round trip, save state → JSON → restore running in lockstep with the
-original, and loading a game (`tapes/mushroom.tap`, not
-version-controlled) up to its title screen. Missing files are skipped.
+original, loading a game (`tapes/mushroom.tap`) up to its title screen;
+with the Microdisc EPROM and disks in `disks/` (`sedoric3.dsk`,
+`pacman.dsk`): Sedoric boot, `DIR`, `SAVE` / `LOAD` / `RUN`, slave disk
+after a master, save state in the middle of a disk access. The WD1793 has
+its own tests (format, multi-sector write, lost data, seek/verify, CRC).
+None of these files are version-controlled; missing ones are skipped.
+
+`examples/disk_survey.rs` boots every disk of a folder of zips and reports
+the screen (on the TOSEC collection: 216 of 221 images load, the others are
+in other formats).
 
 ## License
 

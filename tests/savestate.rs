@@ -50,3 +50,42 @@ fn restore_refuses_another_rom() {
     let mut b = Oric::new(other).unwrap();
     assert!(b.restore(snap).is_err());
 }
+
+#[test]
+fn snapshot_with_microdisc_mid_disk_access() {
+    let dir = env!("CARGO_MANIFEST_DIR");
+    let (Ok(rom), Ok(eprom), Ok(dsk)) = (
+        std::fs::read(format!("{dir}/roms/basic11b.rom")),
+        std::fs::read(format!("{dir}/roms/microdis.rom")),
+        std::fs::read(format!("{dir}/disks/sedoric3.dsk")),
+    ) else {
+        return;
+    };
+    let mut a = Oric::new(rom.clone()).unwrap();
+    a.attach_microdisc(eprom.clone()).unwrap();
+    a.insert_disk(0, rustoric::Disk::from_mfm(&dsk).unwrap())
+        .unwrap();
+    // Stop in the middle of the boot, while Sedoric is being loaded.
+    while !a.bus.microdisc.as_ref().unwrap().fdc.drq {
+        a.step();
+    }
+    for _ in 0..50 {
+        a.run_frame();
+    }
+    let json = serde_json::to_string(&a.snapshot()).unwrap();
+
+    // Without a Microdisc, the state is refused.
+    let mut plain = Oric::new(rom.clone()).unwrap();
+    assert!(plain.restore(serde_json::from_str(&json).unwrap()).is_err());
+
+    let mut b = Oric::new(rom).unwrap();
+    b.attach_microdisc(eprom).unwrap();
+    b.restore(serde_json::from_str(&json).unwrap()).unwrap();
+    for _ in 0..300_000 {
+        a.step();
+        b.step();
+        assert_eq!(a.cpu, b.cpu);
+    }
+    assert_eq!(a.bus.ram[..], b.bus.ram[..]);
+    assert_eq!(a.disk(0), b.disk(0));
+}
