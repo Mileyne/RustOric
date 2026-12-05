@@ -1,11 +1,12 @@
 //! SDL2 frontend.
 //!
 //! ```text
-//! rustoric [--rom FILE] [--type TEXT] [--fast-boot] [--fast-tape] [FILE.tap]
+//! rustoric [--rom FILE] [--type TEXT] [--fast-boot] [--fast-tape] [FILE.tap|FILE.zip]
 //! ```
 //!
-//! A .tap given on the command line (or dropped on the window) is inserted
-//! and `CLOAD""` is typed automatically once BASIC is ready. Everything runs
+//! A .tap (or a .zip holding one) given on the command line, or dropped on
+//! the window, is inserted and `CLOAD""` is typed automatically once BASIC
+//! is ready. Everything runs
 //! in real time by default; `--fast-boot` runs flat out until the BASIC
 //! prompt, `--fast-tape` while the tape motor is on.
 //!
@@ -118,7 +119,7 @@ fn parse_args() -> Result<Args, String> {
             "--fast-tape" => args.fast_tape = true,
             "-h" | "--help" => {
                 println!(
-                    "usage: rustoric [--rom FILE] [--type TEXT] [--fast-boot] [--fast-tape] [FILE.tap]"
+                    "usage: rustoric [--rom FILE] [--type TEXT] [--fast-boot] [--fast-tape] [FILE.tap|FILE.zip]"
                 );
                 std::process::exit(0);
             }
@@ -161,11 +162,11 @@ fn game_rect(win_w: u32, win_h: u32) -> Rect {
 }
 
 fn insert_tap(oric: &mut Oric, path: &str) -> Result<(), String> {
-    let data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    let tape = Tape::from_tap(&data).map_err(|e| format!("{path}: {e}"))?;
+    let (data, source) = frontend::files::read_tape(path)?;
+    let tape = Tape::from_tap(&data).map_err(|e| format!("{source}: {e}"))?;
     for p in &tape.programs {
         println!(
-            "{path}: \"{}\" {} {:04X}-{:04X}{}",
+            "{source}: \"{}\" {} {:04X}-{:04X}{}",
             p.name,
             if p.basic { "BASIC" } else { "code" },
             p.start,

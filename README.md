@@ -61,7 +61,9 @@ Requires SDL2 (`brew install sdl2`). The library builds without it:
 | F12 | quit |
 | Tab (held) | turbo |
 
-A .tap file can also be dropped on the window.
+A .tap file, or a .zip archive holding one (the first `.tap` entry, or
+failing that the first file starting with the 16h synchro byte), can be
+given on the command line or dropped on the window.
 
 **Save states**: one slot per program (the name of the last tape inserted,
 or `basic`), stored as JSON in
