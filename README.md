@@ -150,16 +150,19 @@ while the tape motor is on (a one-minute load then takes under a second).
 Requires SDL2 (`brew install sdl2`). The library builds without it:
 `--no-default-features`.
 
-**Toolbar and status bar.** Every action below is also a button at the top
-of the window: Reset, Power, BOOT (with a Jasmin), Pause, Turbo (toggle),
-cassette (insert through a file dialog, eject, rewind, record), disk
-A and B (insert through a file dialog, eject; a modified disk is written
-back first), save / load state and the debug panel. Dropping a file on the
-window still works. The bar at the bottom shows the emulation speed in % of
-real time (a flat 100 % is real time; Turbo and `--fast-*` show more), the
-tape name with its progress bar, the file in each drive with an activity LED
-(a `*` marks a disk modified since it was read) and the disk interface
-fitted.
+**Menu.** F12 opens a menu over the emulation (nothing is drawn otherwise);
+the arrows and Enter, or the mouse, pick an entry, Esc, F12 or a click
+outside closes it, and while it is open the keys do not reach the Oric. It
+holds: Reset, Power, BOOT (with a Jasmin), Pause, Turbo (toggle), cassette
+(insert through a file dialog, eject, rewind, record), disk A and B (insert
+through a file dialog, eject; a modified disk is written back first), save /
+load state, the debug panel and Quit. Under the entries it shows the
+emulation speed in % of real time, the tape name and progress, the file in
+each drive (a `*` marks a disk modified since it was read, "accès" an access
+in progress) and the disk interface fitted. Dropping a file on the window
+still works. While the menu is closed, a small box in the top right corner
+reports activity (pause, turbo or slow emulation, tape progress, recording,
+drive in use).
 
 | Key | Action |
 |-----|--------|
@@ -176,7 +179,7 @@ fitted.
 | F8 / Shift+F8 | step one instruction / step over a JSR (held: repeats) |
 | F9 | run to the end of the frame |
 | F10 | debug panel |
-| F12 | quit |
+| F12 | menu (Quit is in it, or ⌘Q) |
 | Tab (held) | turbo (the Turbo button toggles it) |
 
 Tapes and disks can be plain files or in a `.zip` (first `.dsk`, else

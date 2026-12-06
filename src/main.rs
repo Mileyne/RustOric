@@ -27,7 +27,7 @@
 //! Alt = FUNCT.
 //! F1 = reset button (NMI), Shift+F1 = Jasmin BOOT, F2 = power cycle,
 //! F3 = rewind tape, F4 = start/stop recording CSAVE output to a .tap,
-//! F5 = save state, F6 = load state, F10 = debug panel, F12 = quit, hold
+//! F5 = save state, F6 = load state, F10 = debug panel, F12 = menu (Quit is in it, or ⌘Q), hold
 //! Tab = turbo. Esc is the Oric's ESC key.
 //!
 //! Debugger: F7 = pause / resume, F8 = step one instruction (held: repeats),
@@ -187,18 +187,18 @@ enum Step {
 }
 
 /// Game area: the largest 240×224 rectangle (aspect kept) centred in the
-/// part of the window left by the toolbar and the status bar.
-fn game_rect(area: gui::Rc) -> Rect {
-    let scale = (area.w as f32 / WIDTH as f32).min(area.h as f32 / HEIGHT as f32);
+/// window.
+fn game_rect(win_w: u32, win_h: u32) -> Rect {
+    let scale = (win_w as f32 / WIDTH as f32).min(win_h as f32 / HEIGHT as f32);
     let (w, h) = (
-        ((WIDTH as f32 * scale) as usize).max(1),
-        ((HEIGHT as f32 * scale) as usize).max(1),
+        ((WIDTH as f32 * scale) as u32).max(1),
+        ((HEIGHT as f32 * scale) as u32).max(1),
     );
     Rect::new(
-        (area.x + area.w.saturating_sub(w) / 2) as i32,
-        (area.y + area.h.saturating_sub(h) / 2) as i32,
-        w as u32,
-        h as u32,
+        (win_w.saturating_sub(w) / 2) as i32,
+        (win_h.saturating_sub(h) / 2) as i32,
+        w,
+        h,
     )
 }
 
@@ -214,7 +214,7 @@ fn key_action(sc: Scancode, shift: bool) -> Option<Action> {
         Scancode::F6 => Action::LoadState,
         Scancode::F7 => Action::Pause,
         Scancode::F10 => Action::Debug,
-        Scancode::F12 => Action::Quit,
+        Scancode::F12 => Action::OpenMenu,
         _ => return None,
     })
 }
@@ -375,7 +375,7 @@ fn insert_media(
                 Some(_) => None,
             };
             flush_disk(oric, drive, paths);
-            let drive_a_was_empty = drive == 0 && oric.disk(0).is_none();
+            let boot_needed = drive == 0 && oric.disk(0).is_none();
             if let Some(board) = fitted {
                 fit_board(oric, board, args)?;
             }
@@ -390,7 +390,7 @@ fn insert_media(
             oric.insert_disk(drive, disk)?;
             paths[drive] = media.writable.then(|| path.to_string());
             // An empty drive A leaves the machine in BASIC: boot the disk.
-            let rebooted = drive_a_was_empty || fitted.is_some();
+            let rebooted = boot_needed || fitted.is_some();
             if rebooted {
                 oric.hard_reset();
             }
@@ -477,23 +477,12 @@ fn main() -> Result<(), String> {
     let text = TextRenderer::new()?;
     let measure = |s: &str| text.measure(s, gui::PX);
     let line_h = text.line_height(gui::PX);
-    let bars = gui::layout(
-        WIDTH * SCALE as usize,
-        line_h,
-        &measure,
-        &gui::Status::default(),
-    );
-
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
     video.text_input().start();
     let audio = sdl.audio()?;
     let window = video
-        .window(
-            "RustOric",
-            WIDTH as u32 * SCALE,
-            HEIGHT as u32 * SCALE + (bars.top + bars.bottom) as u32,
-        )
+        .window("RustOric", WIDTH as u32 * SCALE, HEIGHT as u32 * SCALE)
         .position_centered()
         .resizable()
         .build()
@@ -536,7 +525,7 @@ fn main() -> Result<(), String> {
     let mut ui_buf: Vec<u32> = Vec::new();
     let mut ui_size = (0, 0);
     let mut ui_tex = None;
-    let mut mouse = (-1, -1);
+    let mut menu = gui::Menu::default();
     // Emulation speed, measured over half a second; drive LEDs stay lit
     // for a few frames after an access.
     let mut speed: Option<f32> = None;
@@ -568,11 +557,15 @@ fn main() -> Result<(), String> {
                 speed,
             )
         };
+        let status0 = status(turbo_toggle, paused, show_debug, &leds, speed);
+        let items = gui::items(&status0);
         let layout = gui::layout(
             win_w as usize,
+            win_h as usize,
             line_h,
             &measure,
-            &status(turbo_toggle, paused, show_debug, &leds, speed),
+            &items,
+            &gui::status_lines(&status0),
         );
 
         let mut actions: Vec<Action> = Vec::new();
@@ -583,18 +576,44 @@ fn main() -> Result<(), String> {
                 Event::DropFile { filename, .. } => {
                     inserts.push((filename, usize::from(shift_held(&sdl))));
                 }
-                Event::MouseMotion { x, y, .. } => mouse = to_px((x, y)),
+                Event::MouseMotion { x, y, .. } => {
+                    let mouse = to_px((x, y));
+                    if menu.open
+                        && let Some(i) = layout.hit(&items, mouse.0, mouse.1)
+                    {
+                        menu.selected = i;
+                    }
+                }
                 Event::MouseButtonDown {
                     mouse_btn: MouseButton::Left,
                     x,
                     y,
                     ..
                 } => {
-                    mouse = to_px((x, y));
-                    if let Some(i) = layout.hit(mouse.0, mouse.1) {
-                        actions.push(layout.buttons[i].action);
+                    let mouse = to_px((x, y));
+                    if menu.open {
+                        match layout.hit(&items, mouse.0, mouse.1) {
+                            Some(i) => actions.push(items[i].action),
+                            None if !layout.panel.contains(mouse.0, mouse.1) => {
+                                actions.push(Action::CloseMenu)
+                            }
+                            None => {}
+                        }
                     }
                 }
+                // The open menu takes the keyboard.
+                Event::KeyDown {
+                    scancode: Some(sc), ..
+                } if menu.open => match sc {
+                    Scancode::Up => menu.step(&items, -1),
+                    Scancode::Down => menu.step(&items, 1),
+                    Scancode::Return | Scancode::KpEnter => {
+                        actions.extend(menu.current(&items));
+                    }
+                    Scancode::Escape | Scancode::F12 => actions.push(Action::CloseMenu),
+                    _ => {}
+                },
+                Event::TextInput { .. } if menu.open => {}
                 // Stepping keys repeat when held.
                 Event::KeyDown {
                     scancode: Some(Scancode::F8),
@@ -652,7 +671,14 @@ fn main() -> Result<(), String> {
 
         for action in actions {
             let mut message = None;
+            // Every entry closes the menu, which is the one that acts.
+            menu.open = false;
             match action {
+                Action::CloseMenu => {}
+                Action::OpenMenu => {
+                    input.release_all(&mut oric);
+                    menu.open(&items);
+                }
                 Action::Quit => break 'main,
                 Action::Reset => oric.nmi_button(),
                 Action::PowerCycle => {
@@ -906,13 +932,8 @@ fn main() -> Result<(), String> {
             &leds,
             speed,
         );
-        let layout = gui::layout(win_w as usize, line_h, &measure, &status);
         canvas.clear();
-        canvas.copy(
-            &texture,
-            None,
-            game_rect(layout.game_area(win_w as usize, win_h as usize)),
-        )?;
+        canvas.copy(&texture, None, game_rect(win_w, win_h))?;
 
         if osd
             .as_ref()
@@ -933,12 +954,19 @@ fn main() -> Result<(), String> {
             ui_buf.clear();
             ui_buf.resize(w * h, 0);
             if show_debug {
-                debug::render(&mut ui_buf, w, h, layout.top, &oric, &text, &perf, paused);
+                debug::render(&mut ui_buf, w, h, 0, &oric, &text, &perf, paused);
             }
-            let hover = layout.hit(mouse.0, mouse.1);
-            gui::render(&mut ui_buf, w, h, &text, &layout, &status, hover);
+            if menu.open {
+                let items = gui::items(&status);
+                let lines = gui::status_lines(&status);
+                let layout = gui::layout(w, h, line_h, &measure, &items, &lines);
+                let sel = menu.selected.min(items.len() - 1);
+                gui::render(&mut ui_buf, w, h, &text, &layout, &items, &lines, sel);
+            } else {
+                gui::render_hud(&mut ui_buf, w, h, &text, &gui::hud(&status));
+            }
             if let Some((msg, _)) = &osd {
-                debug::render_osd(&mut ui_buf, w, h - layout.bottom, &text, msg);
+                debug::render_osd(&mut ui_buf, w, h, &text, msg);
             }
             if let Some(t) = &mut ui_tex {
                 t.with_lock(None, |buf, pitch| {

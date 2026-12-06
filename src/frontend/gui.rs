@@ -1,31 +1,33 @@
-//! Window GUI: a toolbar on top (buttons) and a status bar at the bottom
-//! (emulation speed, tape, drives). The layout and the hit-testing are pure
-//! functions of the window width and of a [`Status`], so they are testable
-//! without a window.
+//! Menu overlaid on the emulation window, shown only on request (F12): a vertical list driven by the keyboard (arrows, Enter,
+//! Esc) or the mouse. Its layout and navigation are pure functions of the
+//! window size and of a [`Status`], so they are testable without a window.
+//! While it is closed, a small HUD in the corner reports activity (tape,
+//! disk, pause, turbo).
 
 use super::text::{TextRenderer, fill};
 
-/// Font size of the toolbar and the status bar.
-pub const PX: f32 = 14.0;
-const PAD: usize = 6;
-const GAP: usize = 4;
-const GROUP_GAP: usize = 14;
+/// Font size of the menu.
+pub const PX: f32 = 15.0;
+const PAD: usize = 12;
+const ROW_PAD: usize = 4;
+const GROUP_GAP: usize = 8;
 
-const BAR: u32 = 0xFF1F_2937;
-const BTN: u32 = 0xFF37_4151;
-const BTN_HOT: u32 = 0xFF4B_5563;
-const BTN_ON: u32 = 0xFF1D_4ED8;
-const BTN_OFF: u32 = 0xFF29_303C;
+const BAR: u32 = 0xE01F_2937;
+const SEL: u32 = 0xF01D_4ED8;
 const FG: u32 = 0xE5E7EB;
-const DIM: u32 = 0x6B7280;
+const DIM: u32 = 0x9CA3AF;
+const TITLE: u32 = 0xFBBF24;
 const GREEN: u32 = 0x4ADE80;
 const AMBER: u32 = 0xFBBF24;
 const RED: u32 = 0xF87171;
 const LED_OFF: u32 = 0xFF4B_5563;
 
-/// What a button (or a key) asks the emulator to do.
+/// What a menu entry (or a key) asks the emulator to do.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
+    /// Closes the menu.
+    CloseMenu,
+    OpenMenu,
     /// The Atmos reset button (NMI).
     Reset,
     PowerCycle,
@@ -97,116 +99,303 @@ impl Rc {
 }
 
 #[derive(Clone, Debug)]
-pub struct Button {
-    pub rc: Rc,
+pub struct Item {
     pub action: Action,
     pub label: String,
-    /// Shown pressed (pause, turbo, recording, debug panel).
-    pub on: bool,
+    /// Right-aligned complement (state, file name).
+    pub detail: String,
     pub enabled: bool,
+    /// Starts a new group (a little space above).
+    pub gap: bool,
 }
 
-pub struct Layout {
-    pub buttons: Vec<Button>,
-    /// Height of the toolbar (top of the window).
-    pub top: usize,
-    /// Height of the status bar (bottom of the window).
-    pub bottom: usize,
-}
-
-impl Layout {
-    /// The enabled button under the pointer.
-    pub fn hit(&self, x: i32, y: i32) -> Option<usize> {
-        self.buttons
-            .iter()
-            .position(|b| b.enabled && b.rc.contains(x, y))
-    }
-
-    /// Part of the window left to the emulated screen.
-    pub fn game_area(&self, win_w: usize, win_h: usize) -> Rc {
-        Rc {
-            x: 0,
-            y: self.top,
-            w: win_w,
-            h: win_h.saturating_sub(self.top + self.bottom).max(1),
-        }
-    }
-}
-
-/// The buttons, grouped (a wider gap between groups).
-fn buttons(st: &Status) -> Vec<(usize, Action, &'static str, bool, bool)> {
-    let tape = st.tape.is_some();
-    let disk = |d: usize| st.disks[d].is_some();
+/// The entries of the menu for the current state.
+pub fn items(st: &Status) -> Vec<Item> {
+    let it = |action, label: &str, detail: String, enabled, gap| Item {
+        action,
+        label: label.to_string(),
+        detail,
+        enabled,
+        gap,
+    };
+    let yn = |b: bool| if b { "oui" } else { "non" }.to_string();
+    let none = String::new;
+    let disk = |d: usize| st.disks[d].as_ref().map(|i| i.name.clone());
     let mut v = vec![
-        (0, Action::Reset, "Reset", false, true),
-        (0, Action::PowerCycle, "Power", false, true),
+        it(Action::CloseMenu, "Reprendre", none(), true, false),
+        it(Action::Reset, "Reset (NMI)", "F1".into(), true, true),
+        it(
+            Action::PowerCycle,
+            "Power (redémarrage)",
+            "F2".into(),
+            true,
+            false,
+        ),
     ];
     if st.jasmin {
-        v.push((0, Action::JasminBoot, "BOOT", false, true));
+        v.push(it(
+            Action::JasminBoot,
+            "BOOT Jasmin",
+            "Maj+F1".into(),
+            true,
+            false,
+        ));
     }
     v.extend([
-        (1, Action::Pause, "Pause", st.paused, true),
-        (1, Action::Turbo, "Turbo", st.turbo, true),
-        (2, Action::TapeInsert, "Cassette…", false, true),
-        (2, Action::TapeEject, "Éjecter", false, tape),
-        (2, Action::TapeRewind, "Rembobiner", false, tape),
-        (
-            2,
-            Action::TapeRecord,
-            "Enregistrer",
-            st.recording.is_some(),
+        it(Action::Pause, "Pause", yn(st.paused), true, true),
+        it(Action::Turbo, "Turbo", yn(st.turbo), true, false),
+        it(
+            Action::TapeInsert,
+            "Cassette…",
+            st.tape.as_ref().map(|t| t.name.clone()).unwrap_or_default(),
+            true,
             true,
         ),
-        (3, Action::DiskInsert(0), "Disque A…", false, true),
-        (3, Action::DiskEject(0), "Éjecter A", false, disk(0)),
-        (3, Action::DiskInsert(1), "Disque B…", false, true),
-        (3, Action::DiskEject(1), "Éjecter B", false, disk(1)),
-        (4, Action::SaveState, "Sauver", false, true),
-        (4, Action::LoadState, "Charger", false, true),
-        (4, Action::Debug, "Debug", st.debug, true),
+        it(
+            Action::TapeEject,
+            "Éjecter la cassette",
+            none(),
+            st.tape.is_some(),
+            false,
+        ),
+        it(
+            Action::TapeRewind,
+            "Rembobiner",
+            "F3".into(),
+            st.tape.is_some(),
+            false,
+        ),
+        it(
+            Action::TapeRecord,
+            if st.recording.is_some() {
+                "Arrêter l'enregistrement"
+            } else {
+                "Enregistrer (CSAVE)"
+            },
+            "F4".into(),
+            true,
+            false,
+        ),
+        it(
+            Action::DiskInsert(0),
+            "Disquette A…",
+            disk(0).unwrap_or_default(),
+            true,
+            true,
+        ),
+        it(
+            Action::DiskEject(0),
+            "Éjecter A",
+            none(),
+            st.disks[0].is_some(),
+            false,
+        ),
+        it(
+            Action::DiskInsert(1),
+            "Disquette B…",
+            disk(1).unwrap_or_default(),
+            true,
+            false,
+        ),
+        it(
+            Action::DiskEject(1),
+            "Éjecter B",
+            none(),
+            st.disks[1].is_some(),
+            false,
+        ),
+        it(Action::SaveState, "Sauver l'état", "F5".into(), true, true),
+        it(
+            Action::LoadState,
+            "Charger l'état",
+            "F6".into(),
+            true,
+            false,
+        ),
+        it(Action::Debug, "Panneau debug", yn(st.debug), true, false),
+        it(Action::Quit, "Quitter", "⌘Q".into(), true, true),
     ]);
     v
 }
 
-/// Places the buttons in rows that fit `width`. `measure` gives the width
-/// of a text and `line_h` the height of a line.
-pub fn layout(width: usize, line_h: usize, measure: &dyn Fn(&str) -> usize, st: &Status) -> Layout {
-    let bh = line_h + 8;
-    let (mut x, mut row) = (PAD, 0);
-    let mut last_group = 0;
-    let mut out = Vec::new();
-    for (group, action, label, on, enabled) in buttons(st) {
-        let w = measure(label) + 16;
-        if x > PAD {
-            x += if group != last_group { GROUP_GAP } else { GAP };
-        }
-        if x + w + PAD > width && x > PAD {
-            x = PAD;
-            row += 1;
-        }
-        out.push(Button {
-            rc: Rc {
-                x,
-                y: PAD / 2 + row * (bh + GAP),
-                w,
-                h: bh,
-            },
-            action,
-            label: label.to_string(),
-            on,
-            enabled,
-        });
-        x += w;
-        last_group = group;
+/// The state shown under the entries.
+pub fn status_lines(st: &Status) -> Vec<(String, u32)> {
+    let mut v = Vec::new();
+    let speed = match (st.paused, st.speed) {
+        (true, _) => ("Pause".to_string(), AMBER),
+        (_, Some(s)) => (
+            format!("Vitesse {s:.0} %"),
+            if s >= 95.0 { GREEN } else { AMBER },
+        ),
+        _ => ("Vitesse —".to_string(), DIM),
+    };
+    v.push(speed);
+    if let Some(n) = st.recording {
+        v.push((format!("Enregistrement : {n} octets"), RED));
+    } else if let Some(t) = &st.tape {
+        v.push((
+            format!("Cassette {} : {:.0} %", t.name, t.progress * 100.0),
+            FG,
+        ));
     }
-    Layout {
-        buttons: out,
-        top: PAD + (row + 1) * bh + row * GAP,
-        bottom: line_h + 10,
+    for (d, name) in ["A", "B"].iter().enumerate() {
+        if let Some(i) = &st.disks[d] {
+            let led = if st.active[d] { " (accès)" } else { "" };
+            let dirty = if i.dirty { " *" } else { "" };
+            v.push((format!("Lecteur {name} : {}{dirty}{led}", i.name), FG));
+        }
+    }
+    v.push((
+        st.interface
+            .unwrap_or("Pas de contrôleur de disque")
+            .to_string(),
+        DIM,
+    ));
+    v
+}
+
+/// Open state and selection of the menu.
+#[derive(Default)]
+pub struct Menu {
+    pub open: bool,
+    pub selected: usize,
+}
+
+impl Menu {
+    pub fn open(&mut self, items: &[Item]) {
+        self.open = true;
+        self.selected = items.iter().position(|i| i.enabled).unwrap_or(0);
+    }
+
+    /// Moves the selection to the next enabled entry (wrapping around).
+    pub fn step(&mut self, items: &[Item], dir: isize) {
+        let n = items.len() as isize;
+        for k in 1..=n {
+            let j = (self.selected as isize + dir * k).rem_euclid(n) as usize;
+            if items[j].enabled {
+                self.selected = j;
+                return;
+            }
+        }
+    }
+
+    pub fn current(&self, items: &[Item]) -> Option<Action> {
+        items
+            .get(self.selected)
+            .filter(|i| i.enabled)
+            .map(|i| i.action)
     }
 }
 
-/// Which drive LED is lit, hover state and so on are drawn here.
+pub struct Layout {
+    pub panel: Rc,
+    /// One rectangle per entry.
+    pub rows: Vec<Rc>,
+    /// Top of the status lines.
+    pub status_y: usize,
+    pub line_h: usize,
+}
+
+impl Layout {
+    /// The enabled entry under the pointer.
+    pub fn hit(&self, items: &[Item], x: i32, y: i32) -> Option<usize> {
+        self.rows
+            .iter()
+            .zip(items)
+            .position(|(r, i)| i.enabled && r.contains(x, y))
+    }
+}
+
+/// Centres the panel in the window; `measure` gives the width of a text.
+pub fn layout(
+    win_w: usize,
+    win_h: usize,
+    line_h: usize,
+    measure: &dyn Fn(&str) -> usize,
+    items: &[Item],
+    status: &[(String, u32)],
+) -> Layout {
+    let row_h = line_h + 2 * ROW_PAD;
+    let widest = items
+        .iter()
+        .map(|i| measure(&i.label) + 24 + measure(&i.detail))
+        .chain(status.iter().map(|(s, _)| measure(s)))
+        .chain([measure("RustOric")])
+        .max()
+        .unwrap_or(0);
+    let w = (widest + 2 * PAD).max(300).min(win_w);
+    let rows_h: usize = items
+        .iter()
+        .map(|i| row_h + if i.gap { GROUP_GAP } else { 0 })
+        .sum();
+    let title_h = line_h + PAD;
+    let status_h = status.len() * (line_h + 2) + PAD;
+    let h = title_h + rows_h + status_h + PAD;
+    let panel = Rc {
+        x: win_w.saturating_sub(w) / 2,
+        y: win_h.saturating_sub(h) / 2,
+        w,
+        h,
+    };
+    let mut y = panel.y + PAD + title_h;
+    let mut rows = Vec::new();
+    for i in items {
+        if i.gap {
+            y += GROUP_GAP;
+        }
+        rows.push(Rc {
+            x: panel.x + PAD / 2,
+            y,
+            w: w - PAD,
+            h: row_h,
+        });
+        y += row_h;
+    }
+    Layout {
+        panel,
+        rows,
+        status_y: y + PAD / 2,
+        line_h,
+    }
+}
+
+/// Activity shown in the corner while the menu is hidden; empty when idle.
+pub fn hud(st: &Status) -> Vec<String> {
+    let mut v = Vec::new();
+    if st.paused {
+        v.push("PAUSE".to_string());
+    } else if st.turbo || st.speed.is_some_and(|s| s > 105.0) {
+        v.push(format!("TURBO {:.0} %", st.speed.unwrap_or(0.0)));
+    } else if st.speed.is_some_and(|s| s < 90.0) {
+        v.push(format!("{:.0} %", st.speed.unwrap_or(0.0)));
+    }
+    if let Some(n) = st.recording {
+        v.push(format!("REC {n} octets"));
+    } else if let Some(t) = st.tape.as_ref().filter(|t| t.running) {
+        v.push(format!("K7 {:.0} %", t.progress * 100.0));
+    }
+    for (d, name) in ["A", "B", "C", "D"].iter().enumerate() {
+        if st.active[d] {
+            v.push(format!("Disque {name}"));
+        }
+    }
+    v
+}
+
+/// Draws the HUD lines at the top right.
+pub fn render_hud(buf: &mut [u32], w: usize, h: usize, tr: &TextRenderer, lines: &[String]) {
+    let lh = tr.line_height(PX);
+    let mut y = PAD;
+    for l in lines {
+        let lw = tr.measure(l, PX);
+        let x = w.saturating_sub(lw + 2 * PAD + PAD);
+        fill(buf, w, h, x, y, lw + 2 * PAD, lh + 6, BAR);
+        tr.draw(buf, w, h, x + PAD, y + 3, l, FG, PX);
+        y += lh + 10;
+    }
+}
+
+/// Draws the menu: panel, entries (selected one highlighted), status.
 #[allow(clippy::too_many_arguments)]
 pub fn render(
     buf: &mut [u32],
@@ -214,105 +403,30 @@ pub fn render(
     h: usize,
     tr: &TextRenderer,
     layout: &Layout,
-    st: &Status,
-    hover: Option<usize>,
+    items: &[Item],
+    status: &[(String, u32)],
+    selected: usize,
 ) {
-    fill(buf, w, h, 0, 0, w, layout.top, BAR);
-    for (i, b) in layout.buttons.iter().enumerate() {
-        let bg = match (b.enabled, b.on, hover == Some(i)) {
-            (false, _, _) => BTN_OFF,
-            (_, true, _) => BTN_ON,
-            (_, _, true) => BTN_HOT,
-            _ => BTN,
-        };
-        fill(buf, w, h, b.rc.x, b.rc.y, b.rc.w, b.rc.h, bg);
-        let fg = if b.enabled { FG } else { DIM };
-        tr.draw(buf, w, h, b.rc.x + 8, b.rc.y + 4, &b.label, fg, PX);
-    }
-
-    // Status bar.
-    let y0 = h.saturating_sub(layout.bottom);
-    fill(buf, w, h, 0, y0, w, layout.bottom, BAR);
-    let ty = y0 + 5;
-    let mut x = PAD + 2;
-    let text = |buf: &mut [u32], x: &mut usize, s: &str, col: u32| {
-        *x += tr.draw(buf, w, h, *x, ty, s, col, PX) + 4;
-    };
-    let lh = tr.line_height(PX);
-
-    match (st.paused, st.speed) {
-        (true, _) => text(buf, &mut x, "PAUSE", AMBER),
-        (_, Some(s)) => {
-            let col = if s >= 95.0 { GREEN } else { AMBER };
-            text(buf, &mut x, &format!("{s:.0} %"), col);
+    let p = layout.panel;
+    fill(buf, w, h, p.x, p.y, p.w, p.h, BAR);
+    tr.draw(buf, w, h, p.x + PAD, p.y + PAD / 2, "RustOric", TITLE, PX);
+    for (n, (item, r)) in items.iter().zip(&layout.rows).enumerate() {
+        if n == selected && item.enabled {
+            fill(buf, w, h, r.x, r.y, r.w, r.h, SEL);
         }
-        _ => text(buf, &mut x, "— %", DIM),
-    }
-    if st.turbo && !st.paused {
-        text(buf, &mut x, "TURBO", AMBER);
-    }
-    x += 12;
-
-    // Tape.
-    if let Some(rec) = st.recording {
-        text(buf, &mut x, &format!("REC {rec} octets"), RED);
-    } else if let Some(t) = &st.tape {
-        text(buf, &mut x, &format!("K7 {}", t.name), FG);
-        let (bw, bh) = (70, lh / 2);
-        let by = ty + lh / 4;
-        fill(buf, w, h, x, by, bw, bh, LED_OFF);
-        let done = (t.progress.clamp(0.0, 1.0) * bw as f32) as usize;
-        fill(
-            buf,
-            w,
-            h,
-            x,
-            by,
-            done,
-            bh,
-            if t.running { GREEN } else { AMBER },
-        );
-        x += bw + 6;
-        text(buf, &mut x, &format!("{:.0} %", t.progress * 100.0), FG);
-    } else {
-        text(buf, &mut x, "K7 —", DIM);
-    }
-    x += 12;
-
-    // Drives.
-    for (d, disk) in st.disks.iter().enumerate() {
-        let name = ["A", "B"][d];
-        let lit = st.active[d];
-        let led = lh / 2;
-        fill(
-            buf,
-            w,
-            h,
-            x,
-            ty + lh / 4,
-            led,
-            led,
-            if lit { 0xFFEF_4444 } else { LED_OFF },
-        );
-        x += led + 4;
-        match disk {
-            Some(i) => text(
-                buf,
-                &mut x,
-                &format!("{name} {}{}", i.name, if i.dirty { " *" } else { "" }),
-                FG,
-            ),
-            None => text(buf, &mut x, &format!("{name} —"), DIM),
+        let fg = if item.enabled { FG } else { 0x6B7280 };
+        tr.draw(buf, w, h, r.x + PAD / 2, r.y + ROW_PAD, &item.label, fg, PX);
+        if !item.detail.is_empty() {
+            let dw = tr.measure(&item.detail, PX);
+            let x = (r.x + r.w).saturating_sub(dw + PAD / 2);
+            tr.draw(buf, w, h, x, r.y + ROW_PAD, &item.detail, DIM, PX);
         }
-        x += 8;
     }
-
-    // Interface, right-aligned if there is room.
-    let label = st.interface.unwrap_or("pas de contrôleur de disque");
-    let lw = tr.measure(label, PX);
-    let rx = w.saturating_sub(lw + PAD + 2);
-    if rx > x {
-        tr.draw(buf, w, h, rx, ty, label, DIM, PX);
+    let mut y = layout.status_y;
+    fill(buf, w, h, p.x + PAD, y - PAD / 4, p.w - 2 * PAD, 1, LED_OFF);
+    for (line, col) in status {
+        tr.draw(buf, w, h, p.x + PAD, y + 2, line, *col, PX);
+        y += layout.line_h + 2;
     }
 }
 
@@ -325,106 +439,118 @@ mod tests {
         s.chars().count() * 8
     }
 
-    fn lay(width: usize, st: &Status) -> Layout {
-        layout(width, 16, &measure, st)
+    fn lay(st: &Status) -> (Vec<Item>, Layout) {
+        let items = items(st);
+        let l = layout(800, 600, 16, &measure, &items, &status_lines(st));
+        (items, l)
     }
 
-    fn find(l: &Layout, a: Action) -> &Button {
-        l.buttons.iter().find(|b| b.action == a).unwrap()
-    }
-
-    #[test]
-    fn wide_window_has_one_row() {
-        let l = lay(2000, &Status::default());
-        assert!(l.buttons.iter().all(|b| b.rc.y == l.buttons[0].rc.y));
-        assert!(l.top > l.buttons[0].rc.h);
+    fn find(items: &[Item], a: Action) -> usize {
+        items.iter().position(|i| i.action == a).unwrap()
     }
 
     #[test]
-    fn narrow_window_wraps_without_overflow() {
-        let st = Status::default();
-        let wide = lay(2000, &st);
-        let l = lay(400, &st);
-        assert!(l.top > wide.top, "more rows");
-        for b in &l.buttons {
-            assert!(b.rc.x + b.rc.w <= 400, "{} overflows", b.label);
-            assert!(b.rc.y + b.rc.h <= l.top, "{} outside the bar", b.label);
+    fn panel_is_centred_and_holds_the_rows() {
+        let (items, l) = lay(&Status::default());
+        assert_eq!(l.rows.len(), items.len());
+        let p = l.panel;
+        assert_eq!(p.x * 2 + p.w, 800);
+        assert_eq!(p.y * 2 + p.h, 600);
+        for r in &l.rows {
+            assert!(r.x >= p.x && r.x + r.w <= p.x + p.w);
+            assert!(r.y >= p.y && r.y + r.h <= p.y + p.h);
         }
-        // No two buttons overlap.
-        for (i, a) in l.buttons.iter().enumerate() {
-            for b in &l.buttons[i + 1..] {
-                let apart = a.rc.x + a.rc.w <= b.rc.x
-                    || b.rc.x + b.rc.w <= a.rc.x
-                    || a.rc.y + a.rc.h <= b.rc.y
-                    || b.rc.y + b.rc.h <= a.rc.y;
-                assert!(apart, "{} / {}", a.label, b.label);
-            }
+        for pair in l.rows.windows(2) {
+            assert!(pair[0].y + pair[0].h <= pair[1].y, "rows overlap");
         }
+        assert!(l.status_y >= l.rows.last().unwrap().y + l.rows[0].h);
     }
 
     #[test]
     fn ejects_follow_the_media() {
         let mut st = Status::default();
-        let l = lay(2000, &st);
+        let (items, _) = lay(&st);
         for a in [
             Action::TapeEject,
             Action::DiskEject(0),
             Action::DiskEject(1),
         ] {
-            assert!(!find(&l, a).enabled);
+            assert!(!items[find(&items, a)].enabled);
         }
         st.tape = Some(TapeInfo::default());
         st.disks[1] = Some(DiskInfo::default());
-        let l = lay(2000, &st);
-        assert!(find(&l, Action::TapeEject).enabled);
-        assert!(find(&l, Action::TapeRewind).enabled);
-        assert!(!find(&l, Action::DiskEject(0)).enabled);
-        assert!(find(&l, Action::DiskEject(1)).enabled);
+        let (items, _) = lay(&st);
+        assert!(items[find(&items, Action::TapeEject)].enabled);
+        assert!(items[find(&items, Action::TapeRewind)].enabled);
+        assert!(!items[find(&items, Action::DiskEject(0))].enabled);
+        assert!(items[find(&items, Action::DiskEject(1))].enabled);
     }
 
     #[test]
-    fn boot_button_only_with_a_jasmin() {
+    fn boot_entry_only_with_a_jasmin() {
         let mut st = Status::default();
-        assert!(lay(2000, &st).buttons.iter().all(|b| b.label != "BOOT"));
+        assert!(items(&st).iter().all(|i| i.action != Action::JasminBoot));
         st.jasmin = true;
-        assert!(lay(2000, &st).buttons.iter().any(|b| b.label == "BOOT"));
+        assert!(items(&st).iter().any(|i| i.action == Action::JasminBoot));
     }
 
     #[test]
-    fn toggles_show_pressed() {
+    fn details_show_the_state() {
         let st = Status {
             paused: true,
-            recording: Some(0),
+            tape: Some(TapeInfo {
+                name: "game.tap".into(),
+                ..Default::default()
+            }),
             ..Default::default()
         };
-        let l = lay(2000, &st);
-        assert!(find(&l, Action::Pause).on);
-        assert!(find(&l, Action::TapeRecord).on);
-        assert!(!find(&l, Action::Turbo).on);
+        let items = items(&st);
+        assert_eq!(items[find(&items, Action::Pause)].detail, "oui");
+        assert_eq!(items[find(&items, Action::Turbo)].detail, "non");
+        assert_eq!(items[find(&items, Action::TapeInsert)].detail, "game.tap");
     }
 
     #[test]
-    fn hit_test_finds_enabled_buttons_only() {
-        let l = lay(2000, &Status::default());
-        let reset = find(&l, Action::Reset);
-        let (cx, cy) = (reset.rc.x as i32 + 2, reset.rc.y as i32 + 2);
-        assert_eq!(
-            l.hit(cx, cy).map(|i| l.buttons[i].action),
-            Some(Action::Reset)
-        );
-        let eject = find(&l, Action::TapeEject);
-        assert_eq!(l.hit(eject.rc.x as i32 + 2, eject.rc.y as i32 + 2), None);
-        assert_eq!(l.hit(-1, -1), None);
-        assert_eq!(l.hit(cx, l.top as i32 + 50), None);
+    fn navigation_skips_disabled_entries_and_wraps() {
+        let (items, _) = lay(&Status::default());
+        let mut m = Menu::default();
+        m.open(&items);
+        assert_eq!(m.current(&items), Some(Action::CloseMenu));
+        // Walking down never lands on a disabled entry.
+        for _ in 0..items.len() * 2 {
+            m.step(&items, 1);
+            assert!(items[m.selected].enabled);
+        }
+        // Up from the first wraps to the last (Quitter).
+        m.selected = 0;
+        m.step(&items, -1);
+        assert_eq!(m.current(&items), Some(Action::Quit));
     }
 
     #[test]
-    fn game_area_sits_between_the_bars() {
-        let l = lay(800, &Status::default());
-        let g = l.game_area(800, 600);
-        assert_eq!(g.y, l.top);
-        assert_eq!(g.y + g.h + l.bottom, 600);
-        // A window too small for the bars still gives a valid area.
-        assert!(l.game_area(800, 10).h >= 1);
+    fn hit_test_finds_enabled_entries_only() {
+        let (items, l) = lay(&Status::default());
+        let reset = find(&items, Action::Reset);
+        let r = l.rows[reset];
+        assert_eq!(l.hit(&items, r.x as i32 + 3, r.y as i32 + 3), Some(reset));
+        let eject = l.rows[find(&items, Action::TapeEject)];
+        assert_eq!(l.hit(&items, eject.x as i32 + 3, eject.y as i32 + 3), None);
+        assert_eq!(l.hit(&items, -1, -1), None);
+    }
+
+    #[test]
+    fn hud_reports_activity_only() {
+        assert!(hud(&Status::default()).is_empty());
+        let st = Status {
+            paused: true,
+            active: [true, false, false, false],
+            tape: Some(TapeInfo {
+                running: true,
+                progress: 0.5,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(hud(&st), ["PAUSE", "K7 50 %", "Disque A"]);
     }
 }

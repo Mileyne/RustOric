@@ -32,7 +32,7 @@
 | Save state during the FT-DOS load, lockstep; refused on a Microdisc | ok |
 | Video extension (experimental) fitted but unused: same picture as the stock ULA | ok |
 | Extension: moved text screen, separate-colour hires, registers per line, line/vblank registers | ok |
-| Window GUI: toolbar layout (rows wrap, no overlap), hit-testing, enabled/pressed states, game area between the bars | ok (unit tests, `src/frontend/gui.rs`) |
+| Window GUI: overlay menu: layout, keyboard navigation (skips disabled entries, wraps), hit-testing, state shown, HUD | ok (unit tests, `src/frontend/gui.rs`) |
 | Extension from BASIC: `HIRES`, `POKE #380,1`, colour map, `CURSET` in the ink colour; absent without `--ula-ext` | ok |
 | README example: checkerboard of 6×8 colour cells filled in machine code, the ROM's circles in each cell's ink | ok |
 | TOSEC disk collection (221 images, `examples/disk_survey.rs`) | 216 load ¹ |
