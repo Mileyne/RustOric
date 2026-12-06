@@ -12,6 +12,8 @@ fn oric_with_disk(name: &str) -> Option<Oric> {
     oric.attach_microdisc(file("roms/microdis.rom")?).unwrap();
     let disk = Disk::from_mfm(&file(&format!("disks/{name}"))?).unwrap();
     oric.insert_disk(0, disk).unwrap();
+    // Power up again with the disk in: the EPROM boots it.
+    oric.hard_reset();
     Some(oric)
 }
 
@@ -133,4 +135,21 @@ fn directory_of_drive_b() {
     dump(&oric);
     assert!(screen_has(&oric, "Drive B"));
     assert!(screen_has(&oric, "PACMAN   .COM"));
+}
+
+/// With an empty drive A the machine starts in BASIC instead of waiting on
+/// the EPROM's "No Operating System on Disc".
+#[test]
+fn empty_drive_starts_in_basic() {
+    let (Ok(rom), Ok(eprom)) = (
+        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/roms/basic11b.rom")),
+        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/roms/microdis.rom")),
+    ) else {
+        return;
+    };
+    let mut oric = Oric::new(rom).unwrap();
+    oric.attach_microdisc(eprom).unwrap();
+    assert!(oric.run_until_ready(500));
+    oric.hard_reset();
+    assert!(oric.run_until_ready(500));
 }

@@ -17,13 +17,15 @@ serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 dirs = { version = "5", optional = true }
 fontdue = { version = "0.9", optional = true }
+# Frontend : boîtes de dialogue natives (choix de cassette / disquette).
+rfd = { version = "0.15", optional = true }
 # Frontend : cassettes .tap dans des archives .zip.
 zip = { version = "2", optional = true, default-features = false, features = ["deflate"] }
 
 [features]
 default = ["frontend"]
 serde = ["dep:serde", "rust6502/serde"]
-frontend = ["dep:sdl2", "serde", "dep:serde_json", "dep:dirs", "dep:fontdue", "dep:zip"]
+frontend = ["dep:sdl2", "serde", "dep:serde_json", "dep:dirs", "dep:fontdue", "dep:zip", "dep:rfd"]
 
 [dev-dependencies]
 zip = { version = "2", default-features = false, features = ["deflate"] }

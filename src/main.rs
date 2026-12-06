@@ -7,16 +7,16 @@
 //! ```
 //!
 //! A tape (.tap, or a .zip holding one) given on the command line or
-//! dropped on the window is inserted and `CLOAD""` is typed automatically
-//! once BASIC is ready. A disk (.dsk in MFM_DISK format, or a .zip holding
+//! dropped on the window (or chosen with the toolbar) is only inserted: type
+//! `CLOAD""` yourself. A disk (.dsk in MFM_DISK format, or a .zip holding
 //! one) fits the interface it is made for — a Jasmin (ROM `roms/jasmin.rom`)
 //! if its boot sector drives the Jasmin, else a Microdisc (EPROM
 //! `roms/microdis.rom`) — and boots from drive A; a second disk on the
 //! command line goes into drive B. The Jasmin boots from BASIC: its BOOT
 //! button is pressed once BASIC is ready. Dropping a disk swaps the disk in
 //! drive A (drive B with Shift held) without resetting, or fits the other
-//! interface if the disk is made for it. `--ula-ext` fits the video
-//! extension (movable screen addresses, separate-colour hires; registers at
+//! interface if the disk is made for it. `--ula-ext` fits the
+//! experimental video extension (movable screen addresses, separate-colour hires; registers at
 //! 0380h, see `rustoric::ula::UlaExt`), which the real machine never had. Modified disks are written back to
 //! their .dsk file when replaced or on exit (not when they came from a
 //! .zip). Everything runs in real time by default; `--fast-boot` runs flat
@@ -43,11 +43,13 @@ use rustoric::{Disk, DiskInterface, Key, Oric, Recorder, Tape};
 use sdl2::audio::{AudioQueue, AudioSpecDesired};
 use sdl2::event::{Event, WindowEvent};
 use sdl2::keyboard::{Keycode, Mod, Scancode};
+use sdl2::mouse::MouseButton;
 use sdl2::pixels::PixelFormatEnum;
 use sdl2::rect::Rect;
 use sdl2::render::BlendMode;
 
 use frontend::debug::{self, Perf};
+use frontend::gui::{self, Action};
 use frontend::input::Input;
 use frontend::savestate;
 use frontend::text::TextRenderer;
@@ -125,7 +127,7 @@ struct Args {
     type_text: Option<String>,
     fast_boot: bool,
     fast_tape: bool,
-    /// Fit the video extension (not on the real machine).
+    /// Fit the experimental video extension (not on the real machine).
     ula_ext: bool,
 }
 
@@ -158,7 +160,7 @@ fn parse_args() -> Result<Args, String> {
             "--ula-ext" => args.ula_ext = true,
             "-h" | "--help" => {
                 println!(
-                    "usage: rustoric [--rom FILE] [--disk-rom FILE] [--jasmin-rom FILE] [--microdisc|--jasmin] [--ula-ext] [--type TEXT] [--fast-boot] [--fast-tape] [FILE.tap|FILE.dsk|FILE.zip]..."
+                    "usage: rustoric [--rom FILE] [--disk-rom FILE] [--jasmin-rom FILE] [--microdisc|--jasmin] [--ula-ext (experimental)] [--type TEXT] [--fast-boot] [--fast-tape] [FILE.tap|FILE.dsk|FILE.zip]..."
                 );
                 std::process::exit(0);
             }
@@ -185,19 +187,97 @@ enum Step {
 }
 
 /// Game area: the largest 240×224 rectangle (aspect kept) centred in the
-/// window.
-fn game_rect(win_w: u32, win_h: u32) -> Rect {
-    let scale = (win_w as f32 / WIDTH as f32).min(win_h as f32 / HEIGHT as f32);
+/// part of the window left by the toolbar and the status bar.
+fn game_rect(area: gui::Rc) -> Rect {
+    let scale = (area.w as f32 / WIDTH as f32).min(area.h as f32 / HEIGHT as f32);
     let (w, h) = (
-        (WIDTH as f32 * scale) as u32,
-        (HEIGHT as f32 * scale) as u32,
+        ((WIDTH as f32 * scale) as usize).max(1),
+        ((HEIGHT as f32 * scale) as usize).max(1),
     );
     Rect::new(
-        ((win_w - w) / 2) as i32,
-        ((win_h - h) / 2) as i32,
-        w.max(1),
-        h.max(1),
+        (area.x + area.w.saturating_sub(w) / 2) as i32,
+        (area.y + area.h.saturating_sub(h) / 2) as i32,
+        w as u32,
+        h as u32,
     )
+}
+
+/// The key bound to a GUI action (Shift+F1 is the Jasmin BOOT button).
+fn key_action(sc: Scancode, shift: bool) -> Option<Action> {
+    Some(match sc {
+        Scancode::F1 if shift => Action::JasminBoot,
+        Scancode::F1 => Action::Reset,
+        Scancode::F2 => Action::PowerCycle,
+        Scancode::F3 => Action::TapeRewind,
+        Scancode::F4 => Action::TapeRecord,
+        Scancode::F5 => Action::SaveState,
+        Scancode::F6 => Action::LoadState,
+        Scancode::F7 => Action::Pause,
+        Scancode::F10 => Action::Debug,
+        Scancode::F12 => Action::Quit,
+        _ => return None,
+    })
+}
+
+/// Native file dialog (starts in `dir` if it exists).
+fn pick_file(title: &str, filter: &str, exts: &[&str], dir: &str) -> Option<String> {
+    let mut dialog = rfd::FileDialog::new()
+        .set_title(title)
+        .add_filter(filter, exts);
+    if std::path::Path::new(dir).is_dir() {
+        dialog = dialog.set_directory(dir);
+    }
+    dialog.pick_file().map(|p| p.to_string_lossy().into_owned())
+}
+
+/// File name of a path, for the status bar.
+fn file_label(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string())
+}
+
+/// What is inserted, for the status bar (names are those of the files).
+#[derive(Default)]
+struct Names {
+    tape: Option<String>,
+    disks: [Option<String>; 4],
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_status(
+    oric: &Oric,
+    names: &Names,
+    paused: bool,
+    turbo: bool,
+    debug: bool,
+    tape_running: bool,
+    leds: &[u8; 4],
+    speed: Option<f32>,
+) -> gui::Status {
+    let disk_info = |d: usize| {
+        oric.disk(d).map(|disk| gui::DiskInfo {
+            name: names.disks[d].clone().unwrap_or_else(|| "disquette".into()),
+            dirty: disk.dirty,
+        })
+    };
+    gui::Status {
+        paused,
+        turbo,
+        debug,
+        recording: oric.bus.recorder.as_ref().map(|r| r.bytes.len()),
+        tape: oric.bus.tape.as_ref().map(|t| gui::TapeInfo {
+            name: names.tape.clone().unwrap_or_else(|| "cassette".into()),
+            progress: t.progress(),
+            running: tape_running,
+        }),
+        interface: oric.bus.disk_interface.as_ref().map(|d| d.name()),
+        jasmin: matches!(oric.bus.disk_interface, Some(DiskInterface::Jasmin(_))),
+        disks: [disk_info(0), disk_info(1)],
+        active: leds.map(|l| l > 0),
+        speed,
+    }
 }
 
 /// Where each drive's disk is written back (None: from an archive).
@@ -238,6 +318,9 @@ enum Inserted {
     /// cycle).
     Disk {
         fitted: Option<Board>,
+        /// The machine was powered up again to boot from the disk (first
+        /// disk in drive A).
+        rebooted: bool,
     },
 }
 
@@ -292,6 +375,7 @@ fn insert_media(
                 Some(_) => None,
             };
             flush_disk(oric, drive, paths);
+            let drive_a_was_empty = drive == 0 && oric.disk(0).is_none();
             if let Some(board) = fitted {
                 fit_board(oric, board, args)?;
             }
@@ -305,7 +389,12 @@ fn insert_media(
             );
             oric.insert_disk(drive, disk)?;
             paths[drive] = media.writable.then(|| path.to_string());
-            Ok(Inserted::Disk { fitted })
+            // An empty drive A leaves the machine in BASIC: boot the disk.
+            let rebooted = drive_a_was_empty || fitted.is_some();
+            if rebooted {
+                oric.hard_reset();
+            }
+            Ok(Inserted::Disk { fitted, rebooted })
         }
     }
 }
@@ -364,16 +453,20 @@ fn main() -> Result<(), String> {
     }
     let mut save_key = "basic".to_string();
     let mut disk_paths: DiskPaths = Default::default();
+    let mut names = Names::default();
     let mut next_drive = 0;
     // The Jasmin boots from BASIC: its BOOT button is pressed once BASIC
     // is ready.
     let mut jasmin_boot = false;
     for path in &args.files {
         match insert_media(&mut oric, path, next_drive, &args, &mut disk_paths)? {
-            Inserted::Tape => pending.push_str("CLOAD\"\"\n"),
-            Inserted::Disk { fitted } => {
+            Inserted::Tape => {
+                names.tape = Some(file_label(path));
+            }
+            Inserted::Disk { .. } => {
+                names.disks[next_drive] = Some(file_label(path));
                 next_drive = (next_drive + 1).min(3);
-                jasmin_boot |= fitted == Some(Board::Jasmin);
+                jasmin_boot |= matches!(oric.bus.disk_interface, Some(DiskInterface::Jasmin(_)));
             }
         }
         save_key = media_key(path);
@@ -381,12 +474,26 @@ fn main() -> Result<(), String> {
     let mut booted = false;
     let mut ready_frames = 0;
 
+    let text = TextRenderer::new()?;
+    let measure = |s: &str| text.measure(s, gui::PX);
+    let line_h = text.line_height(gui::PX);
+    let bars = gui::layout(
+        WIDTH * SCALE as usize,
+        line_h,
+        &measure,
+        &gui::Status::default(),
+    );
+
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
     video.text_input().start();
     let audio = sdl.audio()?;
     let window = video
-        .window("RustOric", WIDTH as u32 * SCALE, HEIGHT as u32 * SCALE)
+        .window(
+            "RustOric",
+            WIDTH as u32 * SCALE,
+            HEIGHT as u32 * SCALE + (bars.top + bars.bottom) as u32,
+        )
         .position_centered()
         .resizable()
         .build()
@@ -409,60 +516,83 @@ fn main() -> Result<(), String> {
     let mut events = sdl.event_pump()?;
     let mut input = Input::default();
     let mut turbo_key = false;
+    let mut turbo_toggle = false;
     let mut next = Instant::now();
     let mut dc = 0.0f32;
     let mut title = String::new();
-    let text = TextRenderer::new()?;
     let mut show_debug = false;
     let mut paused = false;
     let mut step: Option<Step> = None;
     let mut perf = Perf::default();
     let mut osd: Option<(String, Instant)> = None;
-    // UI layer (debug panel, messages) at window resolution, ARGB.
+    if args.ula_ext {
+        osd = Some((
+            "Extension vidéo ULA : expérimentale".to_string(),
+            Instant::now(),
+        ));
+    }
+    // UI layer (toolbar, status bar, debug panel, messages) at window
+    // resolution, ARGB.
     let mut ui_buf: Vec<u32> = Vec::new();
     let mut ui_size = (0, 0);
     let mut ui_tex = None;
+    let mut mouse = (-1, -1);
+    // Emulation speed, measured over half a second; drive LEDs stay lit
+    // for a few frames after an access.
+    let mut speed: Option<f32> = None;
+    let mut speed_frames = 0u32;
+    let mut speed_at = Instant::now();
+    let mut leds = [0u8; 4];
 
     'main: loop {
+        let (win_w, win_h) = canvas.output_size()?;
+        // Mouse positions are in window points, the layout in pixels.
+        let (pt_w, pt_h) = canvas.window().size();
+        let to_px = |(x, y): (i32, i32)| {
+            (
+                (x as f32 * win_w as f32 / pt_w.max(1) as f32) as i32,
+                (y as f32 * win_h as f32 / pt_h.max(1) as f32) as i32,
+            )
+        };
+        let tape_running =
+            oric.bus.motor_on() && oric.bus.tape.as_ref().is_some_and(|t| !t.at_end());
+        let status = |turbo_toggle: bool, paused, show_debug, leds: &[u8; 4], speed| {
+            make_status(
+                &oric,
+                &names,
+                paused,
+                turbo_toggle,
+                show_debug,
+                tape_running,
+                leds,
+                speed,
+            )
+        };
+        let layout = gui::layout(
+            win_w as usize,
+            line_h,
+            &measure,
+            &status(turbo_toggle, paused, show_debug, &leds, speed),
+        );
+
+        let mut actions: Vec<Action> = Vec::new();
+        let mut inserts: Vec<(String, usize)> = Vec::new();
         for event in events.poll_iter() {
             match event {
-                Event::Quit { .. } => break 'main,
+                Event::Quit { .. } => actions.push(Action::Quit),
                 Event::DropFile { filename, .. } => {
-                    let shift = shift_held(&sdl);
-                    let drive = if shift { 1 } else { 0 };
-                    match insert_media(&mut oric, &filename, drive, &args, &mut disk_paths) {
-                        Ok(inserted) => {
-                            save_key = media_key(&filename);
-                            let msg = match inserted {
-                                Inserted::Tape => {
-                                    pending.push_str("CLOAD\"\"\n");
-                                    "Cassette insérée".to_string()
-                                }
-                                Inserted::Disk { fitted } => {
-                                    if fitted.is_some() {
-                                        booted = false;
-                                        ready_frames = 0;
-                                        pending.clear();
-                                        jasmin_boot = fitted == Some(Board::Jasmin);
-                                    }
-                                    match fitted {
-                                        Some(Board::Jasmin) => "Jasmin : démarrage".to_string(),
-                                        Some(Board::Microdisc) => {
-                                            "Microdisc : démarrage".to_string()
-                                        }
-                                        None => format!(
-                                            "Disquette dans le lecteur {}",
-                                            ["A", "B"][drive]
-                                        ),
-                                    }
-                                }
-                            };
-                            osd = Some((msg, Instant::now()));
-                        }
-                        Err(e) => {
-                            eprintln!("{e}");
-                            osd = Some((format!("Fichier refusé : {e}"), Instant::now()));
-                        }
+                    inserts.push((filename, usize::from(shift_held(&sdl))));
+                }
+                Event::MouseMotion { x, y, .. } => mouse = to_px((x, y)),
+                Event::MouseButtonDown {
+                    mouse_btn: MouseButton::Left,
+                    x,
+                    y,
+                    ..
+                } => {
+                    mouse = to_px((x, y));
+                    if let Some(i) = layout.hit(mouse.0, mouse.1) {
+                        actions.push(layout.buttons[i].action);
                     }
                 }
                 // Stepping keys repeat when held.
@@ -493,94 +623,16 @@ fn main() -> Result<(), String> {
                     keymod,
                     repeat: false,
                     ..
-                } => match sc {
-                    Scancode::F7 => {
-                        paused = !paused;
-                        if paused {
-                            show_debug = true;
-                        }
-                        next = Instant::now();
-                    }
-                    Scancode::F1 if keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD) => {
-                        let msg = if oric.jasmin_boot() {
-                            booted = false;
-                            ready_frames = JASMIN_BOOT_GUARD;
-                            "Jasmin : BOOT"
-                        } else {
-                            "Pas d'interface Jasmin"
-                        };
-                        osd = Some((msg.to_string(), Instant::now()));
-                    }
-                    Scancode::F1 => oric.nmi_button(),
-                    Scancode::F2 => {
-                        oric.hard_reset();
-                        booted = false;
-                        ready_frames = 0;
-                        jasmin_boot =
-                            matches!(oric.bus.disk_interface, Some(DiskInterface::Jasmin(_)));
-                    }
-                    Scancode::F3 => {
-                        if let Some(t) = &mut oric.bus.tape {
-                            t.rewind();
-                        }
-                    }
-                    Scancode::F4 => match oric.bus.recorder.take() {
-                        Some(rec) => {
-                            let tap = rec.to_tap();
-                            let name = format!(
-                                "recording-{}.tap",
-                                std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .map(|d| d.as_secs())
-                                    .unwrap_or(0)
-                            );
-                            match std::fs::write(&name, &tap) {
-                                Ok(()) => println!("{} bytes written to {name}", tap.len()),
-                                Err(e) => eprintln!("{name}: {e}"),
-                            }
-                        }
-                        None => {
-                            oric.bus.recorder = Some(Recorder::default());
-                            println!("recording: type CSAVE\"NAME\", then F4 again");
-                        }
-                    },
-                    Scancode::F5 => {
-                        let msg = match savestate::save(&oric, &save_key) {
-                            Ok(path) => {
-                                println!("[savestate] saved {}", path.display());
-                                "État sauvegardé".to_string()
-                            }
-                            Err(e) => {
-                                eprintln!("[savestate] save failed: {e}");
-                                "Échec de la sauvegarde".to_string()
-                            }
-                        };
-                        osd = Some((msg, Instant::now()));
-                    }
-                    Scancode::F6 => {
-                        let msg = match savestate::load(&mut oric, &save_key) {
-                            Ok(path) => {
-                                println!("[savestate] loaded {}", path.display());
-                                input.release_all(&mut oric);
-                                pending.clear();
-                                booted = true;
-                                next = Instant::now();
-                                "État chargé".to_string()
-                            }
-                            Err(e) => {
-                                eprintln!("[savestate] load failed: {e}");
-                                format!("Chargement impossible : {e}")
-                            }
-                        };
-                        osd = Some((msg, Instant::now()));
-                    }
-                    Scancode::F10 => show_debug = !show_debug,
-                    Scancode::F12 => break 'main,
-                    Scancode::Tab => turbo_key = true,
-                    _ => {
+                } => {
+                    let shift = keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
+                    if let Some(action) = key_action(sc, shift) {
+                        actions.push(action);
+                    } else if sc == Scancode::Tab {
+                        turbo_key = true;
+                    } else {
                         input.key_down(&mut oric, sc, oric_key(sc, keycode));
                     }
-                },
+                }
                 Event::KeyUp {
                     scancode: Some(sc), ..
                 } => {
@@ -595,6 +647,171 @@ fn main() -> Result<(), String> {
                     ..
                 } => input.release_all(&mut oric),
                 _ => {}
+            }
+        }
+
+        for action in actions {
+            let mut message = None;
+            match action {
+                Action::Quit => break 'main,
+                Action::Reset => oric.nmi_button(),
+                Action::PowerCycle => {
+                    oric.hard_reset();
+                    booted = false;
+                    ready_frames = 0;
+                    jasmin_boot = matches!(oric.bus.disk_interface, Some(DiskInterface::Jasmin(_)));
+                }
+                Action::JasminBoot => {
+                    message = Some(if oric.jasmin_boot() {
+                        booted = false;
+                        ready_frames = JASMIN_BOOT_GUARD;
+                        "Jasmin : BOOT"
+                    } else {
+                        "Pas d'interface Jasmin"
+                    });
+                }
+                Action::Pause => {
+                    paused = !paused;
+                    if paused {
+                        show_debug = true;
+                    }
+                    next = Instant::now();
+                }
+                Action::Turbo => turbo_toggle = !turbo_toggle,
+                Action::TapeInsert => {
+                    let dir = "tapes";
+                    let file = pick_file("Cassette", "Cassette (.tap, .zip)", &["tap", "zip"], dir);
+                    input.release_all(&mut oric);
+                    next = Instant::now();
+                    inserts.extend(file.map(|f| (f, 0)));
+                }
+                Action::TapeEject => {
+                    oric.bus.tape = None;
+                    names.tape = None;
+                    message = Some("Cassette retirée");
+                }
+                Action::TapeRewind => {
+                    if let Some(t) = &mut oric.bus.tape {
+                        t.rewind();
+                        message = Some("Cassette rembobinée");
+                    }
+                }
+                Action::TapeRecord => match oric.bus.recorder.take() {
+                    Some(rec) => {
+                        let tap = rec.to_tap();
+                        let name = format!(
+                            "recording-{}.tap",
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0)
+                        );
+                        match std::fs::write(&name, &tap) {
+                            Ok(()) => {
+                                println!("{} bytes written to {name}", tap.len());
+                                osd = Some((format!("Enregistré : {name}"), Instant::now()));
+                            }
+                            Err(e) => eprintln!("{name}: {e}"),
+                        }
+                    }
+                    None => {
+                        oric.bus.recorder = Some(Recorder::default());
+                        println!("recording: type CSAVE\"NAME\", then stop again");
+                        message = Some("Enregistrement : tapez CSAVE\"NOM\"");
+                    }
+                },
+                Action::DiskInsert(drive) => {
+                    let file = pick_file(
+                        &format!("Disquette, lecteur {}", ["A", "B"][drive.min(1)]),
+                        "Disquette (.dsk, .zip)",
+                        &["dsk", "zip"],
+                        "disks",
+                    );
+                    input.release_all(&mut oric);
+                    next = Instant::now();
+                    inserts.extend(file.map(|f| (f, drive)));
+                }
+                Action::DiskEject(drive) => {
+                    flush_disk(&mut oric, drive, &disk_paths);
+                    if let Some(board) = &mut oric.bus.disk_interface {
+                        board.fdc_mut().drives[drive].disk = None;
+                    }
+                    disk_paths[drive] = None;
+                    names.disks[drive] = None;
+                    message = Some("Disquette retirée");
+                }
+                Action::SaveState => {
+                    message = Some(match savestate::save(&oric, &save_key) {
+                        Ok(path) => {
+                            println!("[savestate] saved {}", path.display());
+                            "État sauvegardé"
+                        }
+                        Err(e) => {
+                            eprintln!("[savestate] save failed: {e}");
+                            "Échec de la sauvegarde"
+                        }
+                    });
+                }
+                Action::LoadState => match savestate::load(&mut oric, &save_key) {
+                    Ok(path) => {
+                        println!("[savestate] loaded {}", path.display());
+                        input.release_all(&mut oric);
+                        pending.clear();
+                        booted = true;
+                        next = Instant::now();
+                        message = Some("État chargé");
+                    }
+                    Err(e) => {
+                        eprintln!("[savestate] load failed: {e}");
+                        osd = Some((format!("Chargement impossible : {e}"), Instant::now()));
+                    }
+                },
+                Action::Debug => show_debug = !show_debug,
+            }
+            if let Some(m) = message {
+                osd = Some((m.to_string(), Instant::now()));
+            }
+        }
+
+        for (filename, drive) in inserts {
+            match insert_media(&mut oric, &filename, drive, &args, &mut disk_paths) {
+                Ok(inserted) => {
+                    save_key = media_key(&filename);
+                    let msg = match inserted {
+                        Inserted::Tape => {
+                            names.tape = Some(file_label(&filename));
+                            "Cassette insérée : tapez CLOAD\"\"".to_string()
+                        }
+                        Inserted::Disk { fitted, rebooted } => {
+                            names.disks[drive] = Some(file_label(&filename));
+                            if rebooted {
+                                booted = false;
+                                ready_frames = 0;
+                                pending.clear();
+                                jasmin_boot = matches!(
+                                    oric.bus.disk_interface,
+                                    Some(DiskInterface::Jasmin(_))
+                                );
+                            }
+                            match (fitted, rebooted) {
+                                (Some(Board::Jasmin), _) => "Jasmin : démarrage".to_string(),
+                                (Some(Board::Microdisc), _) => "Microdisc : démarrage".to_string(),
+                                (None, true) => "Démarrage sur la disquette".to_string(),
+                                (None, false) => {
+                                    format!(
+                                        "Disquette dans le lecteur {}",
+                                        ["A", "B"][drive.min(1)]
+                                    )
+                                }
+                            }
+                        }
+                    };
+                    osd = Some((msg, Instant::now()));
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    osd = Some((format!("Fichier refusé : {e}"), Instant::now()));
+                }
             }
         }
 
@@ -620,6 +837,7 @@ fn main() -> Result<(), String> {
         let tape_running =
             oric.bus.motor_on() && oric.bus.tape.as_ref().is_some_and(|t| !t.at_end());
         let turbo = turbo_key
+            || turbo_toggle
             || (args.fast_tape && tape_running)
             || (args.fast_boot && !booted && oric.bus.ula.frames < 500);
         if paused {
@@ -638,6 +856,7 @@ fn main() -> Result<(), String> {
                 oric.run_frame();
             }
             perf.push(started.elapsed().as_micros() as u64 / frames as u64);
+            speed_frames += frames;
         }
         let samples = oric.bus.ay.take_samples();
         if !turbo && !paused && queue.size() < (SAMPLE_RATE as u32 / 5) * 4 {
@@ -651,6 +870,23 @@ fn main() -> Result<(), String> {
             queue.queue_audio(&out)?;
         }
 
+        // Drive LEDs and emulation speed.
+        for l in &mut leds {
+            *l = l.saturating_sub(1);
+        }
+        if let Some(d) = &oric.bus.disk_interface
+            && d.fdc().busy()
+        {
+            leds[d.fdc().drive.min(3)] = 5;
+        }
+        if speed_at.elapsed() >= Duration::from_millis(500) {
+            speed = (speed_frames > 0 && !paused).then(|| {
+                speed_frames as f32 * FRAME.as_secs_f32() / speed_at.elapsed().as_secs_f32() * 100.0
+            });
+            speed_frames = 0;
+            speed_at = Instant::now();
+        }
+
         texture
             .with_lock(None, |buf, pitch| {
                 for (i, rgb) in oric.frame_rgb().enumerate() {
@@ -660,9 +896,23 @@ fn main() -> Result<(), String> {
                 }
             })
             .map_err(|e| e.to_string())?;
-        let (win_w, win_h) = canvas.output_size()?;
+        let status = make_status(
+            &oric,
+            &names,
+            paused,
+            turbo_toggle,
+            show_debug,
+            tape_running,
+            &leds,
+            speed,
+        );
+        let layout = gui::layout(win_w as usize, line_h, &measure, &status);
         canvas.clear();
-        canvas.copy(&texture, None, game_rect(win_w, win_h))?;
+        canvas.copy(
+            &texture,
+            None,
+            game_rect(layout.game_area(win_w as usize, win_h as usize)),
+        )?;
 
         if osd
             .as_ref()
@@ -670,7 +920,7 @@ fn main() -> Result<(), String> {
         {
             osd = None;
         }
-        if show_debug || osd.is_some() {
+        {
             let (w, h) = (win_w as usize, win_h as usize);
             if ui_size != (w, h) {
                 let mut t = creator
@@ -683,10 +933,12 @@ fn main() -> Result<(), String> {
             ui_buf.clear();
             ui_buf.resize(w * h, 0);
             if show_debug {
-                debug::render(&mut ui_buf, w, h, &oric, &text, &perf, paused);
+                debug::render(&mut ui_buf, w, h, layout.top, &oric, &text, &perf, paused);
             }
+            let hover = layout.hit(mouse.0, mouse.1);
+            gui::render(&mut ui_buf, w, h, &text, &layout, &status, hover);
             if let Some((msg, _)) = &osd {
-                debug::render_osd(&mut ui_buf, w, h, &text, msg);
+                debug::render_osd(&mut ui_buf, w, h - layout.bottom, &text, msg);
             }
             if let Some(t) = &mut ui_tex {
                 t.with_lock(None, |buf, pitch| {

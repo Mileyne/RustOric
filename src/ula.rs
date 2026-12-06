@@ -13,8 +13,8 @@
 //! each line; the video mode (text/hires, 50/60 Hz) is kept from line to
 //! line.
 //!
-//! [`UlaExt`] is an optional extension that the real machine never had
-//! (registers at 0380h-038Fh, see its documentation): movable screen
+//! [`UlaExt`] is an **experimental**, optional extension that the real
+//! machine never had (registers at 0380h-038Fh, see its documentation): movable screen
 //! addresses and a hires mode with separate colours. Unfitted or untouched,
 //! the picture is exactly the stock ULA's.
 
@@ -39,7 +39,7 @@ pub const TEXT_BASE: u16 = 0xBB80;
 /// charsets (9800h).
 pub const COLOUR_BASE: u16 = 0x7800;
 
-/// Extended video registers (not on the real Oric):
+/// Extended video registers (**experimental**, not on the real Oric):
 ///
 /// | Address | Access | Meaning |
 /// |---|---|---|

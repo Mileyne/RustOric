@@ -60,22 +60,33 @@ impl Painter<'_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     buf: &mut [u32],
     win_w: usize,
     win_h: usize,
+    top: usize,
     oric: &Oric,
     tr: &TextRenderer,
     perf: &Perf,
     paused: bool,
 ) {
-    fill(buf, win_w, win_h, 0, 0, DEBUG_W, win_h, BG);
+    fill(
+        buf,
+        win_w,
+        win_h,
+        0,
+        top,
+        DEBUG_W,
+        win_h.saturating_sub(top),
+        BG,
+    );
     let mut p = Painter {
         buf,
         w: win_w,
         h: win_h,
         tr,
-        y: 6,
+        y: top + 6,
         lh: tr.line_height(SIZE) + 3,
     };
     let cpu = &oric.cpu;
@@ -201,7 +212,7 @@ pub fn render(
     if let Some(x) = &u.ext {
         p.line(
             &format!(
-                "EXT {}  HIRES {:04X}  TEXT {:04X}  COL {:04X}",
+                "EXT (exp.) {}  HIRES {:04X}  TEXT {:04X}  COL {:04X}",
                 if x.mode == 1 { "COLOUR" } else { "STOCK " },
                 x.hires_base,
                 x.text_base,

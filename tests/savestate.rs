@@ -65,6 +65,7 @@ fn snapshot_with_microdisc_mid_disk_access() {
     a.attach_microdisc(eprom.clone()).unwrap();
     a.insert_disk(0, rustoric::Disk::from_mfm(&dsk).unwrap())
         .unwrap();
+    a.hard_reset();
     // Stop in the middle of the boot, while Sedoric is being loaded.
     while !a.bus.disk_interface.as_ref().unwrap().fdc().drq {
         a.step();

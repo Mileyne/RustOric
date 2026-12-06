@@ -55,6 +55,14 @@ impl Microdisc {
         self.write_control(0);
     }
 
+    /// Power-up with an empty drive A: the EPROM would only print "No
+    /// Operating System on Disc" and wait for a disk, so the machine starts
+    /// in BASIC instead (the BASIC ROM stays selected until a disk boots).
+    pub fn reset_to_basic(&mut self) {
+        self.reset();
+        self.write_control(control::BASIC_ROM);
+    }
+
     fn write_control(&mut self, v: u8) {
         self.control = v;
         self.fdc.side = (v & control::SIDE != 0) as usize;

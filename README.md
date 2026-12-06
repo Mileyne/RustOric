@@ -33,8 +33,9 @@ Rust6502.
 - **Jasmin** (disk interface): same WD1793, 2 KB boot ROM, BOOT button,
   overlay RAM, DRQ on the IRQ line. Boots FT-DOS 3.2 (`!CAT 0`, `!SAVE`,
   `!LOAD`) and its games, and Pinforic.
-- **Video extension** (`--ula-ext`, not on the real machine): movable
-  screen addresses and a hires mode with separate colours, see below.
+- **Video extension** (`--ula-ext`, **experimental**, not on the real
+  machine): movable screen addresses and a hires mode with separate
+  colours, see below.
 
 ## ROM
 
@@ -49,7 +50,7 @@ TOSEC tape collection carries it as "Jasmin BIOS.tap": that file is the
 ## Usage
 
 ```sh
-cargo run --release -- game.tap          # inserts the tape, types CLOAD"" at the prompt
+cargo run --release -- game.tap          # inserts the tape; type CLOAD"" yourself
 cargo run --release -- --type 'PRINT 1+1\n'
 cargo run --release -- --fast-boot --fast-tape game.tap
 cargo run --release -- sedoric3.dsk      # fits the Microdisc, boots drive A
@@ -81,7 +82,8 @@ Shift+F1) loads the DOS: about 2.5 s of drive wait, then FT-DOS shows its
 banner for 6 s. Its commands start with `!`: `!CAT 0` (catalogue of drive
 0), `!LOAD "GOOG"`, `!SAVE "PROG"`.
 
-**Video extension** (`--ula-ext`): an addition the real Oric never had,
+**Video extension** (`--ula-ext`, **experimental**): an addition the real
+Oric never had, still being explored (registers and behaviour may change),
 off by default; fitted but unused, the picture is exactly the stock ULA's.
 Its registers sit at 0380h-038Fh:
 
@@ -148,6 +150,17 @@ while the tape motor is on (a one-minute load then takes under a second).
 Requires SDL2 (`brew install sdl2`). The library builds without it:
 `--no-default-features`.
 
+**Toolbar and status bar.** Every action below is also a button at the top
+of the window: Reset, Power, BOOT (with a Jasmin), Pause, Turbo (toggle),
+cassette (insert through a file dialog, eject, rewind, record), disk
+A and B (insert through a file dialog, eject; a modified disk is written
+back first), save / load state and the debug panel. Dropping a file on the
+window still works. The bar at the bottom shows the emulation speed in % of
+real time (a flat 100 % is real time; Turbo and `--fast-*` show more), the
+tape name with its progress bar, the file in each drive with an activity LED
+(a `*` marks a disk modified since it was read) and the disk interface
+fitted.
+
 | Key | Action |
 |-----|--------|
 | letters | as printed on your keyboard (AZERTY works) |
@@ -164,7 +177,7 @@ Requires SDL2 (`brew install sdl2`). The library builds without it:
 | F9 | run to the end of the frame |
 | F10 | debug panel |
 | F12 | quit |
-| Tab (held) | turbo |
+| Tab (held) | turbo (the Turbo button toggles it) |
 
 Tapes and disks can be plain files or in a `.zip` (first `.dsk`, else
 first `.tap`, else the first file recognised by its content).

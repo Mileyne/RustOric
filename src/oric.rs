@@ -258,7 +258,10 @@ impl Oric {
         self.bus.ay.reset();
         self.bus.keyboard.release_all();
         if let Some(d) = &mut self.bus.disk_interface {
-            d.reset();
+            match d {
+                DiskInterface::Microdisc(m) if d_empty(&m.fdc) => m.reset_to_basic(),
+                _ => d.reset(),
+            }
         }
         if let Some(ext) = &mut self.bus.ula.ext {
             *ext = UlaExt::default();
@@ -609,4 +612,9 @@ impl Oric {
         self.typing.current = None;
         Ok(())
     }
+}
+
+/// No disk in drive A.
+fn d_empty(fdc: &crate::wd1793::Wd1793) -> bool {
+    fdc.drives[0].disk.is_none()
 }
