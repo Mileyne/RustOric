@@ -23,7 +23,7 @@ use crate::jasmin::Jasmin;
 use crate::keyboard::{Key, Keyboard, keys_for_char};
 use crate::microdisc::Microdisc;
 use crate::tape::{Recorder, Tape};
-use crate::ula::Ula;
+use crate::ula::{Ula, UlaExt};
 use crate::via::Via;
 
 pub const ROM_SIZE: usize = 0x4000;
@@ -94,6 +94,15 @@ impl OricBus {
             .unwrap_or_else(|| self.rom[(addr - 0xC000) as usize])
     }
 
+    /// The video extension answers at `addr`.
+    fn ula_ext_io(&self, addr: u16) -> bool {
+        self.ula.ext.is_some() && UlaExt::decodes(addr)
+    }
+
+    fn ula_ext_read(&self, addr: u16) -> u8 {
+        self.ula.ext.as_ref().unwrap().read(addr, self.ula.line)
+    }
+
     /// The disk interface answers at `addr`.
     fn disk_io(&self, addr: u16) -> bool {
         self.disk_interface
@@ -107,6 +116,7 @@ impl OricBus {
             0x0300..=0x03FF if self.disk_io(addr) => {
                 self.disk_interface.as_ref().unwrap().peek(addr)
             }
+            0x0300..=0x03FF if self.ula_ext_io(addr) => self.ula_ext_read(addr),
             0xC000..=0xFFFF => self.upper(addr),
             _ => self.ram[addr as usize],
         }
@@ -140,6 +150,7 @@ impl Bus for OricBus {
             0x0300..=0x03FF if self.disk_io(addr) => {
                 self.disk_interface.as_mut().unwrap().read(addr)
             }
+            0x0300..=0x03FF if self.ula_ext_io(addr) => self.ula_ext_read(addr),
             0x0300..=0x03FF => self.via_read(addr as u8 & 0x0F),
             0xC000..=0xFFFF => self.upper(addr),
             _ => self.ram[addr as usize],
@@ -152,6 +163,9 @@ impl Bus for OricBus {
         match addr {
             0x0300..=0x03FF if self.disk_io(addr) => {
                 self.disk_interface.as_mut().unwrap().write(addr, value)
+            }
+            0x0300..=0x03FF if self.ula_ext_io(addr) => {
+                self.ula.ext.as_mut().unwrap().write(addr, value)
             }
             0x0300..=0x03FF => self.via_write(addr as u8 & 0x0F, value),
             _ => self.ram[addr as usize] = value,
@@ -168,15 +182,30 @@ impl Bus for OricBus {
     }
 }
 
-/// A key typed by [`Oric::type_text`]: keys, frames left in this phase,
-/// pressed or released.
+/// Keys typed by [`Oric::type_text`]: the current one, its phase and the
+/// frames left in it.
 struct Typing {
     queue: std::collections::VecDeque<Vec<Key>>,
-    current: Option<(Vec<Key>, u32, bool)>,
+    current: Option<(Vec<Key>, TypePhase, u32)>,
 }
 
+/// Like a typist: modifiers (SHIFT…) go down first and come up last, so
+/// that a keyboard scan never sees the key without them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TypePhase {
+    Modifiers,
+    Hold,
+    ModifiersOnly,
+    Released,
+}
+
+const TYPE_MODIFIER_FRAMES: u32 = 1;
 const TYPE_HOLD_FRAMES: u32 = 3;
 const TYPE_RELEASE_FRAMES: u32 = 2;
+
+fn is_modifier(k: Key) -> bool {
+    matches!(k, Key::LeftShift | Key::RightShift | Key::Ctrl | Key::Funct)
+}
 
 /// The machine.
 pub struct Oric {
@@ -231,6 +260,9 @@ impl Oric {
         if let Some(d) = &mut self.bus.disk_interface {
             d.reset();
         }
+        if let Some(ext) = &mut self.bus.ula.ext {
+            *ext = UlaExt::default();
+        }
         self.cpu.reset(&mut self.bus);
     }
 
@@ -251,6 +283,13 @@ impl Oric {
     fn attach(&mut self, interface: DiskInterface) {
         self.bus.disk_interface = Some(interface);
         self.hard_reset();
+    }
+
+    /// Fits the video extension (not on the real machine: see
+    /// [`UlaExt`]); its registers start at their defaults, so the picture
+    /// is unchanged until a program uses them.
+    pub fn attach_ula_ext(&mut self) {
+        self.bus.ula.ext = Some(UlaExt::default());
     }
 
     /// The Jasmin BOOT button: system reset with the boot ROM switched in
@@ -378,30 +417,57 @@ impl Oric {
 
     fn update_typing(&mut self) {
         let t = &mut self.typing;
-        match &mut t.current {
-            Some((keys, frames, pressed)) => {
-                *frames -= 1;
-                if *frames == 0 {
-                    if *pressed {
-                        for &k in keys.iter() {
-                            self.bus.keyboard.set(k, false);
-                        }
-                        *pressed = false;
-                        *frames = TYPE_RELEASE_FRAMES;
-                    } else {
-                        t.current = None;
+        let kb = &mut self.bus.keyboard;
+        let Some((keys, phase, frames)) = &mut t.current else {
+            if let Some(keys) = t.queue.pop_front() {
+                let has_mods = keys.iter().any(|&k| is_modifier(k));
+                let (phase, frames) = if has_mods {
+                    for &k in keys.iter().filter(|&&k| is_modifier(k)) {
+                        kb.set(k, true);
                     }
-                }
-            }
-            None => {
-                if let Some(keys) = t.queue.pop_front() {
+                    (TypePhase::Modifiers, TYPE_MODIFIER_FRAMES)
+                } else {
                     for &k in &keys {
-                        self.bus.keyboard.set(k, true);
+                        kb.set(k, true);
                     }
-                    t.current = Some((keys, TYPE_HOLD_FRAMES, true));
+                    (TypePhase::Hold, TYPE_HOLD_FRAMES)
+                };
+                t.current = Some((keys, phase, frames));
+            }
+            return;
+        };
+        *frames -= 1;
+        if *frames > 0 {
+            return;
+        }
+        (*phase, *frames) = match *phase {
+            TypePhase::Modifiers => {
+                for &k in keys.iter().filter(|&&k| !is_modifier(k)) {
+                    kb.set(k, true);
+                }
+                (TypePhase::Hold, TYPE_HOLD_FRAMES)
+            }
+            TypePhase::Hold => {
+                for &k in keys.iter().filter(|&&k| !is_modifier(k)) {
+                    kb.set(k, false);
+                }
+                if keys.iter().any(|&k| is_modifier(k)) {
+                    (TypePhase::ModifiersOnly, TYPE_MODIFIER_FRAMES)
+                } else {
+                    (TypePhase::Released, TYPE_RELEASE_FRAMES)
                 }
             }
-        }
+            TypePhase::ModifiersOnly => {
+                for &k in keys.iter() {
+                    kb.set(k, false);
+                }
+                (TypePhase::Released, TYPE_RELEASE_FRAMES)
+            }
+            TypePhase::Released => {
+                t.current = None;
+                return;
+            }
+        };
     }
 
     pub fn insert_tape(&mut self, tape: Tape) {

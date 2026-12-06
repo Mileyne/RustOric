@@ -33,6 +33,8 @@ Rust6502.
 - **Jasmin** (disk interface): same WD1793, 2 KB boot ROM, BOOT button,
   overlay RAM, DRQ on the IRQ line. Boots FT-DOS 3.2 (`!CAT 0`, `!SAVE`,
   `!LOAD`) and its games, and Pinforic.
+- **Video extension** (`--ula-ext`, not on the real machine): movable
+  screen addresses and a hires mode with separate colours, see below.
 
 ## ROM
 
@@ -78,6 +80,66 @@ the Jasmin's BOOT button (pressed automatically once BASIC is ready, or
 Shift+F1) loads the DOS: about 2.5 s of drive wait, then FT-DOS shows its
 banner for 6 s. Its commands start with `!`: `!CAT 0` (catalogue of drive
 0), `!LOAD "GOOG"`, `!SAVE "PROG"`.
+
+**Video extension** (`--ula-ext`): an addition the real Oric never had,
+off by default; fitted but unused, the picture is exactly the stock ULA's.
+Its registers sit at 0380h-038Fh:
+
+| Address | Meaning |
+|---------|---------|
+| 0380h | mode: 0 = stock, 1 = hires with separate colours |
+| 0381h-0382h | hires bitmap address (low, high), default A000h |
+| 0383h-0384h | text screen address, default BB80h |
+| 0385h-0386h | colour map address, default 7800h |
+| 0387h-0388h | current line (read); 0388h bit 7 = vertical blank |
+| 038Fh | identification (read): E1h |
+
+They take effect at the start of each line: write them during the vertical
+blank to flip between two screens without tearing, or mid-frame to split
+the screen. In the separate-colour mode, each bitmap byte gives 6 pixels
+(bits 5-0, bit 7 inverts, no serial attributes) and the byte at the same
+offset of the colour map their colours (bits 2-0 ink, 6-4 paper, 7 blink):
+no more attribute cells, every 6×1 block has its own two colours. The
+ROM's drawing commands keep working.
+
+Example, impossible on a stock Oric (each colour change would cost an
+empty 6-pixel cell): a checkerboard of 6×8 cells, every cell with its own
+paper ((column + row) mod 8, a diagonal rainbow) and ink (7 − paper), all
+touching; two circles drawn by the ROM take the ink of every cell they
+cross. An 83-byte machine-code routine fills the colour map in 0.2 s;
+HIMEM protects it (7700h) and the map (7800h) from BASIC:
+
+```basic
+HIMEM #76FF
+10 HIRES:POKE #380,1
+20 FOR I=0 TO 82:READ B:POKE #7700+I,B:NEXT
+30 CALL #7700
+40 CURSET 120,100,1:CIRCLE 90,1:CIRCLE 45,1
+100 DATA 169,0,141,39,119,169,120,141,40,119,169,0,141,80,119,169,25
+110 DATA 141,81,119,169,8,141,82,119,160,39,152,24,109,80,119,41,7,170
+120 DATA 189,72,119,153,0,120,136,16,239,24,173,39,119,105,40,141,39
+130 DATA 119,144,3,238,40,119,206,82,119,208,218,238,80,119,206,81,119
+140 DATA 208,205,96,7,22,37,52,67,82,97,112,0,0,0
+RUN
+```
+
+The routine (no zero page: it moves its own store address):
+
+```
+7700  LDA #$00 / STA L+1 / LDA #$78 / STA L+2   ; L: store at 7800h
+      LDA #0 / STA R / LDA #25 / STA NR          ; cell row, 25 rows
+ROW   LDA #8 / STA NL                            ; 8 lines per row
+LINE  LDY #39                                    ; 40 cells, right to left
+COL   TYA / CLC / ADC R / AND #7 / TAX           ; (column + row) mod 8
+      LDA T,X                                    ; its colour byte
+L     STA $7800,Y / DEY / BPL COL
+      CLC / LDA L+1 / ADC #40 / STA L+1          ; next line
+      BCC NC / INC L+2
+NC    DEC NL / BNE LINE
+      INC R / DEC NR / BNE ROW / RTS
+T     .byte 7,22,37,52,67,82,97,112              ; paper v, ink 7-v (v*15+7)
+R, NR, NL  .byte 0, 0, 0
+```
 
 Everything runs in real time by default (boot ~2.5 s, an 8 KB tape about a
 minute). `--fast-boot` runs flat out until the BASIC prompt, `--fast-tape`

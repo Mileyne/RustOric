@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! rustoric [--rom FILE] [--disk-rom FILE] [--jasmin-rom FILE]
-//!          [--microdisc|--jasmin] [--type TEXT] [--fast-boot]
+//!          [--microdisc|--jasmin] [--ula-ext] [--type TEXT] [--fast-boot]
 //!          [--fast-tape] [FILE.tap|FILE.dsk|FILE.zip]...
 //! ```
 //!
@@ -15,7 +15,9 @@
 //! command line goes into drive B. The Jasmin boots from BASIC: its BOOT
 //! button is pressed once BASIC is ready. Dropping a disk swaps the disk in
 //! drive A (drive B with Shift held) without resetting, or fits the other
-//! interface if the disk is made for it. Modified disks are written back to
+//! interface if the disk is made for it. `--ula-ext` fits the video
+//! extension (movable screen addresses, separate-colour hires; registers at
+//! 0380h, see `rustoric::ula::UlaExt`), which the real machine never had. Modified disks are written back to
 //! their .dsk file when replaced or on exit (not when they came from a
 //! .zip). Everything runs in real time by default; `--fast-boot` runs flat
 //! out until the BASIC prompt, `--fast-tape` while the tape motor is on.
@@ -123,6 +125,8 @@ struct Args {
     type_text: Option<String>,
     fast_boot: bool,
     fast_tape: bool,
+    /// Fit the video extension (not on the real machine).
+    ula_ext: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -136,6 +140,7 @@ fn parse_args() -> Result<Args, String> {
         type_text: None,
         fast_boot: false,
         fast_tape: false,
+        ula_ext: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -150,9 +155,10 @@ fn parse_args() -> Result<Args, String> {
             }
             "--fast-boot" => args.fast_boot = true,
             "--fast-tape" => args.fast_tape = true,
+            "--ula-ext" => args.ula_ext = true,
             "-h" | "--help" => {
                 println!(
-                    "usage: rustoric [--rom FILE] [--disk-rom FILE] [--jasmin-rom FILE] [--microdisc|--jasmin] [--type TEXT] [--fast-boot] [--fast-tape] [FILE.tap|FILE.dsk|FILE.zip]..."
+                    "usage: rustoric [--rom FILE] [--disk-rom FILE] [--jasmin-rom FILE] [--microdisc|--jasmin] [--ula-ext] [--type TEXT] [--fast-boot] [--fast-tape] [FILE.tap|FILE.dsk|FILE.zip]..."
                 );
                 std::process::exit(0);
             }
@@ -345,6 +351,9 @@ fn main() -> Result<(), String> {
     let args = parse_args()?;
     let rom = std::fs::read(&args.rom).map_err(|e| format!("ROM {}: {e}", args.rom))?;
     let mut oric = Oric::new(rom)?;
+    if args.ula_ext {
+        oric.attach_ula_ext();
+    }
     oric.bus.ay.set_sample_rate(SAMPLE_RATE as u32);
 
     // Text to type once BASIC is ready (keys pressed earlier are lost).

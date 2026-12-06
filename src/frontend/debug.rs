@@ -198,6 +198,18 @@ pub fn render(
         ),
         FG,
     );
+    if let Some(x) = &u.ext {
+        p.line(
+            &format!(
+                "EXT {}  HIRES {:04X}  TEXT {:04X}  COL {:04X}",
+                if x.mode == 1 { "COLOUR" } else { "STOCK " },
+                x.hires_base,
+                x.text_base,
+                x.colour_base
+            ),
+            if *x == Default::default() { DIM } else { GRN },
+        );
+    }
 
     p.head("── TAPE ──");
     let motor = if bus.motor_on() {

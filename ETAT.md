@@ -30,6 +30,10 @@
 | Goog (FT-DOS/NEWDOS game) loads and runs; Pinforic boots on both interfaces | ok |
 | Boot sector detection: Jasmin vs Microdisc disks | ok |
 | Save state during the FT-DOS load, lockstep; refused on a Microdisc | ok |
+| Video extension fitted but unused: same picture as the stock ULA | ok |
+| Extension: moved text screen, separate-colour hires, registers per line, line/vblank registers | ok |
+| Extension from BASIC: `HIRES`, `POKE #380,1`, colour map, `CURSET` in the ink colour; absent without `--ula-ext` | ok |
+| README example: checkerboard of 6×8 colour cells filled in machine code, the ROM's circles in each cell's ink | ok |
 | TOSEC disk collection (221 images, `examples/disk_survey.rs`) | 216 load ¹ |
 
 ¹ The 5 others are not in the MFM_DISK format. Of the 216: 26 are Sedoric
@@ -50,7 +54,7 @@ src/
                  Oric (reset, NMI button, frame loop, auto-typing, screen)
   via.rs       — MOS 6522
   ay.rs        — AY-3-8912
-  ula.rs       — video
+  ula.rs       — video, and the video extension (UlaExt, not on the real machine)
   keyboard.rs  — matrix and character → keys mapping
   tape.rs      — .tap → CB1 signal, PB7 → bytes recorder
   disk.rs      — MFM_DISK images (raw tracks), CRC, ID fields
@@ -70,6 +74,7 @@ tests/
   savestate.rs — snapshot round trip (`serde` feature)
   disk.rs      — Microdisc + Sedoric tests
   jasmin.rs    — Jasmin + FT-DOS tests
+  ula_ext.rs   — video extension driven from BASIC
 examples/
   disk_survey.rs — boots every disk of a folder of zips
 ```
